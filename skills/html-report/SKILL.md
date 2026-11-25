@@ -1,9 +1,22 @@
 ---
 name: html-report
-description: Create and deliver static HTML reports with interactive client-side visuals when the user requests a browser report or a substantial result benefits from that presentation. Publish completed HTML and its assets through the shared report tool and return a browser-accessible link.
+description: Use for requested HTML or browser reports, and for finished results where charts, side-by-side evidence, or interaction materially improve the presentation. For authorized browser delivery, publish the checked export and return its verified snapshot URL.
 ---
 
 # HTML reports
+
+For a browser report, finish the handoff in the same turn. Create and check the
+export, publish it to the configured destination when the task or a standing
+instruction authorizes its content and audience, and verify delivery. In the
+first final answer, give the main finding and link the exact `url` from that
+publish receipt using a descriptive Markdown link. Use the snapshot URL for
+this result, including when the publisher reuses an identical snapshot.
+
+A request for HTML sets the format. Determine audience and publication
+permission from the task and applicable instructions. For local-only work,
+deliver the export locally and explain how to open it in a browser without
+publishing. If authorization for the configured destination is unclear, keep
+the result local and ask only if a decision is needed to deliver it.
 
 Use the installed `codex-plus-report` CLI or report MCP tools. Hosting
 configuration supplies the browser-accessible URL. CLI and MCP defaults select
@@ -12,9 +25,10 @@ one environment from `CODEX_HOME`. For an explicit report-config override, set
 Run `codex-plus-context` to inspect resolved paths before using a different
 store. Native Codex `--profile` alone does not select a separate report store.
 
-Choose structure, charts and interactions that explain this task's result. Keep
-a brief useful answer in chat with the report link. A report is an optional
-presentation, not a mandatory workflow for every answer.
+Choose structure, charts and interactions that explain the result. Carry an
+applicable report choice through revisions and clearly related results for the
+same audience. Honor format exceptions and keep routine status and short
+follow-ups in chat.
 
 Create one self-contained HTML file or a dedicated export directory containing
 its HTML entrypoint and intended CSS, JavaScript, images and data. Use the
@@ -27,10 +41,12 @@ hostname hosting does not provide HTTPS-only APIs; provide usable fallbacks for
 controls such as copying text. Static JavaScript interaction is supported, while
 apps needing a backend are outside this publisher.
 
-Publish the completed export with `report_publish` when available, or:
+Publish the completed export with `report_publish` and
+`check_delivery=true`. If MCP is unavailable and the same action and
+destination are allowed, use the CLI. Honor tool denials across both routes.
 
 ```sh
-rtk proxy codex-plus-report --json publish --source /absolute/export/path --title "Descriptive title" --project "repository-name" --check-delivery
+codex-plus-report --json publish --source /absolute/export/path --title "Descriptive title" --project "repository-name" --check-delivery
 ```
 
 For a directory, `index.html` is the default entrypoint; use `--entrypoint` for
@@ -45,13 +61,14 @@ for a separate report configuration). Leave it running after delivery; there is 
 automatic shutdown. External hosting remains configurable. Publishing does not
 start an agent daemon.
 
-Read the receipt. A stored snapshot, configured URL, verified HTTP bytes and
-browser acceptance are different facts. Return a descriptive title and visible
-hostname URL when configured. If delivery fails or hosting is unconfigured,
-explain that accurately and retain the snapshot; do not replace the link with
-remote `localhost` or claim browser opening. Report any server startup failure
-without discarding the snapshot or taking over a foreign session or port. Kitty
-Ctrl+Shift-click opens links in the local desktop browser from an SSH TUI.
+Check that the receipt has a snapshot `url` and `delivery.state` is
+`verified` before reporting successful delivery. Store, hosting, HTTP delivery
+and browser rendering have separate outcomes. If delivery fails or hosting is
+unconfigured, tell the user what was saved, what failed and how the saved
+result is available. Reconcile an ambiguous write by checking the known snapshot
+before retrying. Use the configured address and preserve existing hosting
+ownership. Kitty Ctrl+Shift-click opens links in the local desktop browser
+from an SSH TUI.
 
 Reports remain available independently of TUI attachment and thread unloading,
 while their publishing host and serving endpoint are online. Changed output gets

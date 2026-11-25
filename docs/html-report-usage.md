@@ -3,17 +3,25 @@
 # Publish an HTML report
 
 A chart beside its data or two versions of an export are easier to read in
-a browser. Ask Codex for the view you need. Once you’ve set a report address
-for your Codex environment, the next session can publish there too.
+a browser. Configure a report address for your Codex environment and use it
+for reports whose intended audience can access that address.
 
 ## Use it from Codex
+
+Ask for an HTML or browser report, or invoke `$html-report` directly. A
+Codex home with a browser-report preference can choose the same workflow
+for work that benefits from a chart, side-by-side evidence, or an interactive
+view. Ask for Markdown, chat, or a local-only HTML export when you need that
+delivery.
 
 > Show the same book in both export formats side by side. Publish the
 > comparison with my other reading-list reports and give me the link.
 
-Open the report to compare the same record in both formats. Next time you
-change an exporter, ask “Find the earlier reading-list reports.” The project
-catalog keeps the old snapshots together so you can compare them with the new one.
+When the configured report audience is authorized, Codex verifies publication
+and links the exact snapshot in its answer. Open the report to compare the
+same record in both formats. Ask “Update the comparison with the third export
+format” to continue the review. A changed report has a new snapshot URL, and
+the project catalog keeps the earlier snapshots available.
 
 ## From export to browser
 
@@ -22,9 +30,9 @@ catalog keeps the old snapshots together so you can compare them with the new on
 3. **Check delivery.** Codex can compare the served HTML with the saved copy.
 4. **Open the report.** Follow the link from a browser that can reach the report host.
 
-Choose the report address from the reader’s side. Use `localhost` if your
-browser runs on the Codex machine. If you run Codex over SSH and read on
-your laptop, configure a hostname the laptop can reach.
+Choose the report address from the reader’s side. Use a hostname the viewing
+browser can reach, including when Codex runs over SSH and the browser runs
+on your laptop.
 
 [Set up reporting](getting-started.md#set-up-reporting) · [Agent installation guide](manage-agent.md) · [Verified artifacts and MCP](#verified-artifacts-and-optional-mcpplugin-loading).
 

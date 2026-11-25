@@ -17,9 +17,10 @@ from .store import Store
 GUIDANCE = """Publish completed static HTML reports and their explicitly prepared assets.
 Choose report structure and visuals to fit the user's task. Publication stores an
 immutable snapshot independently of agent/client lifetime; changed output gets a
-new URL and unchanged output is reused. Present the useful result with a visible,
-descriptive report link. Read the receipt: stored output, configured URL, HTTP
-delivery and browser acceptance are separate facts. Explain unconfigured hosting
+new URL and unchanged output is reused. For authorized browser delivery, check
+the publish receipt and link its exact snapshot URL in the first final answer.
+Stored output, verified HTTP delivery and browser acceptance are separate facts.
+Explain unconfigured hosting
 or delivery failure; do not claim the browser opened. When configured for local
 automatic hosting, publish starts or reuses the shared tmux HTTP server and leaves
 it running. No tool starts an agent or opens a browser. On SSH, Kitty Ctrl+Shift-click opens locally.

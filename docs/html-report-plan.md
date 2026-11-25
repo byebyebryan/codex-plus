@@ -5,6 +5,29 @@ Planning checkpoint, 2026-10-13, source baseline `6a04536`. Read the
 This plan supplies defaults, interfaces, recovery semantics and execution gates.
 See [execution evidence](html-report-results.md) for implementation and qualification.
 
+## Native selection and delivery
+
+The home preference selects browser reports for explicit report requests and
+for finished work where the presentation materially improves the result. The
+Starship profile treats “proper report” as a browser report request. Apply the
+choice to revisions and clearly related work for the same audience. Preserve
+explicit exceptions, local-only output and ordinary short answers.
+
+The portable skill owns the handoff. For authorized browser delivery, verify
+the exact snapshot through the existing publisher and return its receipt URL in
+the first final answer. Match the full link to the receipt for that operation.
+A successful publish call, catalog entry or local HTML artifact supplies only
+part of the evidence. A failed delivery should explain what was saved and what
+remains available.
+
+Qualify the packaged skill with matching managed instructions. Use a positively
+identified isolated publisher before any model-driven fixture writes. Exercise
+explicit requests, a comparison without format cues, a related revision after
+resume, and local-only, Markdown and unauthorized controls. Verify HTTP and
+snapshot bytes separately from opening the link in the receiving browser.
+Keep ordinary-work observations tied to the policy actually loaded and treat
+missing exposure or receipt evidence as unknown.
+
 ## Scope and finish line
 
 Deliver a report publisher usable from ordinary agent sessions on Starship, Snap

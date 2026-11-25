@@ -19,9 +19,9 @@ class ReportPackageTests(unittest.TestCase):
         self.content.update(package.plugins())
         self.metadata = package.manifest(self.content, "1" * 40)
 
-    def archive(self, extra=None, changed=None):
+    def archive(self, extra=None, changed=None, metadata=None):
         content = dict(self.content); content.update(changed or {})
-        content["report.json"] = json.dumps(self.metadata).encode()
+        content["report.json"] = json.dumps(metadata or self.metadata).encode()
         target = self.root / ("archive-" + str(len(list(self.root.glob("archive-*")))) + ".tar.gz")
         with tarfile.open(target, "w:gz") as archive:
             for name, data in content.items():
@@ -98,10 +98,23 @@ class ReportPackageTests(unittest.TestCase):
             with self.assertRaises(ValueError): package.read_archive(self.archive(extra=member))
 
     def test_selected_release_is_verified_and_old_path_survives_selection(self):
-        archive = self.archive(); prefix = self.root / "installed"
+        prefix = self.root / "installed"
+        previous_version = "0.1.0-preview.30"
+        previous_content = dict(self.content)
+        previous_content['codex_plus/__init__.py'] = ("VERSION = " + repr(previous_version) + "\n").encode()
+        previous_content.update(package.plugins(previous_version))
+        previous_metadata = package.manifest(previous_content, "0" * 40)
+        previous_metadata['version'] = previous_version
+        previous = package.install(self.archive(changed=previous_content, metadata=previous_metadata), prefix)
+        package.activate(prefix, "0" * 40)
+        self.assertEqual(package.verify_install(previous)['version'], previous_version)
+
+        archive = self.archive()
         release = package.install(archive, prefix); package.activate(prefix, "1" * 40)
         captured = (prefix / "current/scripts/codex-plus-report").resolve()
         self.assertEqual(captured.parents[1], release)
+        package.activate(prefix, "0" * 40)
+        self.assertEqual((prefix / "current").resolve(), previous)
         (release / "LICENSE").write_text("modified")
         with self.assertRaises(ValueError): package.install(archive, prefix)
         with self.assertRaises(ValueError): package.activate(prefix, "1" * 40)
