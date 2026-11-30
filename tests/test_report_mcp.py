@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 from codex_plus.reports import cli
+from codex_plus.reports.config import Config, load
 from codex_plus.reports.mcp import Server, definitions
 from codex_plus.reports.store import Store
 
@@ -43,6 +44,91 @@ class ReportMCPTests(unittest.TestCase):
         self.assertIn("durable by default", instructions)
         self.assertIn("owner-scheduled cleanup", instructions)
         self.assertIn("link its exact snapshot URL in the first final answer", instructions)
+
+    def test_cache_config_is_opt_in_and_uses_contextual_byte_default(self):
+        legacy = Config(self.root / "legacy")
+        self.assertFalse(legacy.cache_rotation_enabled)
+        self.assertEqual(legacy.max_store_bytes, 5 * 1024**3)
+        self.assertEqual(legacy.max_store_reports, 1000)
+        self.assertEqual(legacy.max_report_age_days, 60)
+
+        opted_in = Config(self.root / "cache", cache_rotation_enabled=True)
+        self.assertEqual(opted_in.max_store_bytes, 8 * 1024**3)
+        bounded = Config(self.root / "bounded-cache", cache_rotation_enabled=True,
+                         max_store_bytes=3 * 1024**3, max_report_age_days=14)
+        self.assertEqual(bounded.max_store_bytes, 3 * 1024**3)
+        self.assertEqual(bounded.max_report_age_days, 14)
+
+        options = self.root / "cache.toml"
+        options.write_text("schema=1\ncache_rotation_enabled=true\n")
+        self.assertEqual(load(options, data_root=self.store).max_store_bytes, 8 * 1024**3)
+        options.write_text("schema=1\n")
+        self.assertEqual(load(options, data_root=self.store).max_store_bytes, 5 * 1024**3)
+        for age in (True, 0, 3651, "60"):
+            with self.assertRaises(ValueError):
+                Config(self.root / "invalid", max_report_age_days=age)
+        with self.assertRaises(ValueError):
+            Config(self.root / "invalid", cache_rotation_enabled=1)
+
+    def test_cli_cache_lifecycle_commands_forward_exact_plan_and_disabled_config(self):
+        enabled = Config(self.store, cache_rotation_enabled=True)
+        compatible = Config(self.store, max_store_bytes=4 * 1024**3, max_store_reports=800)
+        fake_store = MagicMock()
+        fake_store.preview_rotation.return_value = {"plan_digest": "a" * 64, "victims": [],
+                                                    "projected_quotas": {"bytes": {"remaining": 1}}}
+        fake_store.activate_rotation.return_value = {"status": "activated", "plan_digest": "a" * 64,
+                                                     "rotation": {"evicted": []}}
+        fake_store.deactivate_rotation.return_value = {"status": "deactivated"}
+        output = io.StringIO()
+        with redirect_stdout(output), patch("codex_plus.reports.cli.load", side_effect=[enabled, enabled, compatible]), \
+                patch("codex_plus.reports.cli.Store", return_value=fake_store) as store_factory:
+            self.assertEqual(cli.main(["--json", "cache-preview"]), 0)
+            self.assertEqual(json.loads(output.getvalue().splitlines()[-1])["plan_digest"], "a" * 64)
+            self.assertEqual(cli.main(["--json", "cache-activate", "--expected-plan", "a" * 64]), 0)
+            fake_store.activate_rotation.assert_called_once_with("a" * 64)
+            self.assertEqual(cli.main(["--json", "cache-deactivate"]), 0)
+            disabled = store_factory.call_args_list[-1].args[0]
+            self.assertFalse(disabled.cache_rotation_enabled)
+            self.assertIs(disabled, compatible)
+            self.assertEqual(disabled.max_store_bytes, 4 * 1024**3)
+            self.assertEqual(disabled.max_store_reports, 800)
+            fake_store.deactivate_rotation.assert_called_once_with()
+        errors = io.StringIO()
+        with redirect_stderr(errors), self.assertRaises(SystemExit) as rejected:
+            cli.main(["--json", "cache-activate"])
+        self.assertEqual(rejected.exception.code, 2)
+
+    def test_mcp_publish_discovery_marks_cache_mode_destructive_only_when_configured(self):
+        legacy = {tool["name"]: tool for tool in definitions()}
+        enabled = {tool["name"]: tool for tool in definitions(cache_rotation_enabled=True)}
+        self.assertFalse(legacy["report_publish"]["annotations"]["destructiveHint"])
+        self.assertTrue(enabled["report_publish"]["annotations"]["destructiveHint"])
+        self.assertIn("may remove reports", enabled["report_publish"]["description"])
+        self.assertEqual(set(enabled), {"report_publish", "report_get", "report_list", "report_delete"})
+
+        options = self.root / "cache.toml"
+        options.write_text("schema=1\ncache_rotation_enabled=true\n")
+        configured = Server(options, self.store).handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        configured_tools = {tool["name"]: tool for tool in configured["result"]["tools"]}
+        self.assertTrue(configured_tools["report_publish"]["annotations"]["destructiveHint"])
+        options.write_text("not valid TOML =\n")
+        malformed = Server(options, self.store).handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        malformed_tools = {tool["name"]: tool for tool in malformed["result"]["tools"]}
+        self.assertFalse(malformed_tools["report_publish"]["annotations"]["destructiveHint"])
+        self.assertFalse(self.store.exists())
+
+    def test_readable_receipt_shows_cache_retention_and_evictions(self):
+        receipt = {"title": "Current report", "publication": "created", "url": "http://example/report",
+                   "delivery": {"state": "verified"}, "catalog": {"state": "updated"},
+                   "report_id": "b" * 64, "retention": {"eligible_at": "2030-01-01T00:00:00Z"},
+                   "rotation": {"evicted": [{"title": "Old report", "reason": "age"}]}}
+        rendered = cli.readable(receipt)
+        self.assertIn("Cache rotation eligibility: 2030-01-01T00:00:00Z", rendered)
+        self.assertIn("Cache rotation evicted 1 report(s)", rendered)
+        self.assertIn("Old report (age)", rendered)
+        receipt["rotation"] = {"age": 2, "capacity": 1, "removed_bytes": 100}
+        rendered = cli.readable(receipt)
+        self.assertIn("Cache rotation evicted 3 report(s) (age: 2, capacity: 1)", rendered)
 
     def test_provider_neutral_publish_and_delete_have_structured_truthful_receipts(self):
         source = self.root / "report.html"; source.write_text("<h1>Result</h1>")

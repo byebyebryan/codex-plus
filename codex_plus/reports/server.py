@@ -62,6 +62,8 @@ def health(config):
 def make_server(config, *, port=None, instance=None):
     bind, configured_port, prefix = settings(config)
     root = config.data_root / 'public'
+    store = Store(config)
+    cache_view_tracking = bool(getattr(config, 'cache_rotation_enabled', False))
     token = instance or uuid.uuid4().hex
     if not re.fullmatch('[0-9a-f]{32}', token):
         raise ValueError('invalid report server instance')
@@ -69,6 +71,8 @@ def make_server(config, *, port=None, instance=None):
     class Handler(SimpleHTTPRequestHandler):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, directory=str(root), **kwargs)
+            self._report_response_status = None
+            self._pending_view = None
 
         def setup(self):
             super().setup()
@@ -86,7 +90,84 @@ def make_server(config, *, port=None, instance=None):
             no_links(target)
             return str(target)
 
+        def send_response(self, code, message=None):
+            self._report_response_status = code
+            super().send_response(code, message)
+
+        def _entrypoint_route(self):
+            try:
+                decoded = unquote(urlsplit(self.path).path, errors='strict')
+                if not decoded.startswith(prefix):
+                    return None
+                relative = decoded[len(prefix):]
+                report_id = relative.split('/', 1)[0]
+                if not re.fullmatch('[0-9a-f]{64}', report_id):
+                    return None
+                target = Path(self.translate_path(self.path))
+                report_root = root / report_id
+                if target != report_root and not target.is_relative_to(report_root):
+                    return None
+                return report_id, report_root, target
+            except (OSError, ValueError, UnicodeError):
+                return None
+
+        @staticmethod
+        def _served_entrypoint(report_root, target):
+            try:
+                if target.is_dir():
+                    for name in ('index.html', 'index.htm'):
+                        candidate = target / name
+                        if candidate.is_file():
+                            no_links(candidate)
+                            return candidate.relative_to(report_root).as_posix()
+                    return None
+                no_links(target)
+                return target.relative_to(report_root).as_posix()
+            except (OSError, ValueError):
+                return None
+
         def send_head(self):
+            self._report_response_status = None
+            self._pending_view = None
+            if (self.command != 'GET' or not cache_view_tracking
+                    or self.headers.get('User-Agent') == 'codex-plus-report/1'):
+                return self._send_file_head()
+
+            route = self._entrypoint_route()
+            if route is None:
+                return self._send_file_head()
+            report_id, report_root, target = route
+            result_unset = object()
+            result = result_unset
+            opened_under_lock = False
+            try:
+                with store.locked(read_only=True) as exists:
+                    if exists:
+                        try:
+                            record = store.record(report_id)
+                            actual_entrypoint = self._served_entrypoint(report_root, target)
+                            registered = (record['state'] == 'published'
+                                          and actual_entrypoint == record['snapshot']['entrypoint'])
+                        except Exception:
+                            registered = False
+                            record = None
+                        if registered:
+                            opened_under_lock = True
+                            result = self._send_file_head()
+                            if (result is not None or self._report_response_status == 304):
+                                self._pending_view = (report_id, record['created_at'])
+            except Exception:
+                # The metadata lookup and lock are only for view tracking. A
+                # failure there must not make an otherwise readable report fail.
+                if opened_under_lock:
+                    if result is not result_unset:
+                        return result
+                    raise
+            if opened_under_lock:
+                return result
+            return self._send_file_head()
+
+        def _send_file_head(self):
             try:
                 path = unquote(urlsplit(self.path).path, errors='strict')
             except (ValueError, UnicodeError):
@@ -97,6 +178,8 @@ def make_server(config, *, port=None, instance=None):
             if path == prefix + '_server-health':
                 value = {'schema': 1, 'component': SESSION, 'version': VERSION,
                          'instance': token, 'fingerprint': fingerprint(config)}
+                if cache_view_tracking:
+                    value['cache_view_tracking'] = True
                 data = canonical(value)
                 self.send_response(200); self.send_header('Content-Type', 'application/json')
                 self.send_header('Content-Length', str(len(data))); self.send_header('Cache-Control', 'no-store')
@@ -106,6 +189,24 @@ def make_server(config, *, port=None, instance=None):
                 return super().send_head()
             except (ValueError, OSError, UnicodeError):
                 self.send_error(404, 'Report not found'); return None
+
+        def do_GET(self):
+            response = self.send_head()
+            delivered = response is not None
+            try:
+                if response is not None:
+                    self.copyfile(response, self.wfile)
+                else:
+                    delivered = self._report_response_status == 304
+            finally:
+                if response is not None:
+                    response.close()
+            if delivered and self._pending_view is not None:
+                try:
+                    store.record_view(*self._pending_view)
+                except Exception:
+                    # View bookkeeping is best-effort and never affects HTTP delivery.
+                    pass
 
         def list_directory(self, path):
             self.send_error(404, 'Directory listing is disabled'); return None
@@ -121,7 +222,6 @@ def make_server(config, *, port=None, instance=None):
         server_type = IPv6Server
     server = server_type((bind, configured_port if port is None else port), Handler)
     try:
-        store = Store(config)
         with store.locked():
             store.rebuild()
     except BaseException:

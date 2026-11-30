@@ -32,7 +32,8 @@ PREVIEW_EIGHT_FILES = (
     "scripts/codex-plus-report", "scripts/codex-plus-report-mcp", "scripts/codex-plus-report-package", "scripts/codex-report-server",
     "skills/html-report/SKILL.md", "skills/html-report/agents/openai.yaml",
 )
-FILES = (*PREVIEW_EIGHT_FILES, 'codex_plus/doctor.py', 'scripts/codex-plus-doctor')
+PREVIEW_32_FILES = (*PREVIEW_EIGHT_FILES, 'codex_plus/doctor.py', 'scripts/codex-plus-doctor')
+FILES = (*PREVIEW_32_FILES, 'codex_plus/reports/rotation.py')
 COMPATIBILITY = {"os": "linux", "python": ">=3.11", "agent_owner": "not required",
                  "hosting": "configured static HTTP/HTTPS endpoint", "server_control": "optional tmux >=2.9"}
 MAX_FILE = 2 * 1024 * 1024
@@ -97,7 +98,7 @@ PREVIOUS_FILES = tuple(name for name in PREVIEW_EIGHT_FILES if name not in ('cod
 
 def version_files(version):
     if version == VERSION: return FILES
-    if version in tuple('0.1.0-preview.' + str(number) for number in range(9, 32)): return FILES
+    if version in tuple('0.1.0-preview.' + str(number) for number in range(9, 33)): return PREVIEW_32_FILES
     if version == '0.1.0-preview.8': return PREVIEW_EIGHT_FILES
     if version == '0.1.0-preview.7': return PREVIOUS_FILES
     raise ValueError('unsupported report package version')

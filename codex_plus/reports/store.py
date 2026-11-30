@@ -15,7 +15,7 @@ import socket
 import stat
 import uuid
 
-from . import catalog
+from . import catalog, rotation
 from .config import Config, absolute_path
 
 
@@ -24,6 +24,8 @@ MAX_RECORD = 2 * 1024 * 1024
 MAX_IDENTITIES = 10000
 MAX_EXPIRY_BATCH = 200
 OWNER = {"schema": 1, "component": "codex-plus-report"}
+CACHE_OWNER = {**OWNER, "schema": 2}
+ACTIVATING_OWNER = {**CACHE_OWNER, "phase": "activating"}
 
 
 def canonical(value):
@@ -206,26 +208,27 @@ class Store:
     def __init__(self, config: Config):
         self.config = config
         self.root = config.data_root
+        self.marker = self.root / "store.json"
+        self.cache_operation = self.root / "cache-operation.json"
 
     def initialized(self):
         if not self.root.exists():
             no_links(self.root)
             return False
         owned_directory(self.root)
-        marker = self.root / "store.json"
-        if not marker.exists():
+        if not self.marker.exists():
             if any(p.name != "publish.lock" for p in self.root.iterdir()):
                 raise ValueError("refusing a nonempty report store without its ownership marker")
             return False
-        if read_json(marker) != OWNER:
+        if read_json(self.marker) not in (OWNER, CACHE_OWNER, ACTIVATING_OWNER):
             raise ValueError("report store ownership/schema does not match")
-        for name in ("public", "metadata", "staging", "trash"):
+        for name in ("public", "metadata", "staging", "trash", "access"):
             if (self.root / name).exists():
                 owned_directory(self.root / name)
         return True
 
     @contextmanager
-    def locked(self, *, read_only=False, create=True):
+    def locked(self, *, read_only=False, create=True, cache_admin=False):
         initialize = create and not read_only
         if initialize:
             owned_directory(self.root, create=True)
@@ -248,26 +251,38 @@ class Store:
             if not stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(fd).st_uid != os.getuid():
                 raise ValueError("unsafe report lock file")
             fcntl.flock(fd, fcntl.LOCK_SH if read_only else fcntl.LOCK_EX)
-            if not initialize:
-                yield self.initialized()
+            exists = self.initialized()
+            if not exists and not initialize:
+                yield False
                 return
-            marker = self.root / "store.json"
-            if not marker.exists():
-                if any(p.name != "publish.lock" for p in self.root.iterdir()):
-                    raise ValueError("refusing a nonempty store without its ownership marker")
-                atomic_bytes(marker, canonical(OWNER))
-            if read_json(marker) != OWNER:
-                raise ValueError("report store ownership/schema does not match")
-            for name in ("public", "metadata", "staging", "trash"):
-                owned_directory(self.root / name, create=True)
-            if not (self.root / "public/index.html").exists():
-                atomic_bytes(self.root / "public/index.html", catalog.render([], False))
+            if not exists:
+                owner = CACHE_OWNER if self.config.cache_rotation_enabled else OWNER
+                atomic_bytes(self.marker, canonical(owner))
+            owner = read_json(self.marker)
+            if not read_only and not cache_admin:
+                self._require_writer(owner)
+            if initialize:
+                for name in ("public", "metadata", "staging", "trash"):
+                    owned_directory(self.root / name, create=True)
+                if not (self.root / "public/index.html").exists():
+                    atomic_bytes(self.root / "public/index.html", catalog.render([], False))
             yield True
         finally:
             fcntl.flock(fd, fcntl.LOCK_UN); os.close(fd)
 
+    def _require_writer(self, owner, *, repair=False):
+        cache = owner in (CACHE_OWNER, ACTIVATING_OWNER)
+        if cache != self.config.cache_rotation_enabled:
+            raise ValueError("report cache configuration and store ownership differ; inspect cache activation")
+        if cache:
+            no_links(self.cache_operation)
+        if not repair and cache and (owner == ACTIVATING_OWNER or self.cache_operation.exists()):
+            raise ValueError("report cache operation needs repair --apply before another write")
+
     def record(self, report_id):
-        path = self.root / "metadata" / (identity(report_id) + ".json")
+        return self._read_record(self.root / "metadata" / (identity(report_id) + ".json"), report_id)
+
+    def _read_record(self, path, report_id):
         record = read_json(path)
         if (not isinstance(record, dict) or record.get("schema") != 1
                 or record.get("report_id") != report_id
@@ -295,6 +310,8 @@ class Store:
             raise ValueError("report metadata lacks its entrypoint")
         if "expires_at" in snapshot and expiry_deadline(snapshot["expires_at"]) != snapshot["expires_at"]:
             raise ValueError("report expiry must use its canonical UTC timestamp")
+        if record.get("deletion_reason") == "rotated" and record["state"] not in ("deleting", "deleted"):
+            raise ValueError("invalid report cache deletion state")
         if record.get("deletion_reason") == "expired" and (
                 "expires_at" not in snapshot or record["state"] not in ("deleting", "deleted")):
             raise ValueError("invalid automatic report expiry state")
@@ -324,14 +341,15 @@ class Store:
         atomic_bytes(self.root / "metadata" / (identity(record["report_id"]) + ".json"), data)
 
     def verify(self, record):
-        root = self.root / "public" / record["report_id"]
-        expected = record["snapshot"]["files"]
+        self._verify_bundle(self.root / "public" / record["report_id"], record["snapshot"]["files"])
+
+    def _verify_bundle(self, root, expected):
         observed = {}
         for name, path in files_under(root, 10000):
             if name not in expected:
                 raise ValueError("published snapshot contains unexpected files")
             observed[name] = read_file(path, expected[name]["bytes"])
-        if observed != record["snapshot"]["files"]:
+        if observed != expected:
             raise ValueError("published snapshot integrity differs; it was not overwritten")
 
     def rebuild(self):
@@ -369,6 +387,8 @@ class Store:
         result.update(catalog_url=catalog_url,
                       project_url=catalog_url + catalog.project_fragment(record["snapshot"]["project"])
                       if catalog_url else None)
+        if self.config.cache_rotation_enabled and read_json(self.marker) == CACHE_OWNER:
+            result["retention"] = {"eligible_at": rotation.eligible_at(record, self.config.max_report_age_days)}
         return result
 
     def reservations(self):
@@ -449,6 +469,8 @@ class Store:
         if len(canonical(snapshot)) > MAX_RECORD - 16384:
             raise ValueError("report metadata exceeds the 2 MiB read bound")
         report_id = hashlib.sha256(canonical(snapshot)).hexdigest()
+        if self.config.cache_rotation_enabled:
+            return self._publish_cache(source, items, report_id, snapshot, total, deadline)
         operation_id = uuid.uuid4().hex; stage = self.root / "staging" / operation_id
         with self.locked():
             require_future(deadline)
@@ -469,16 +491,7 @@ class Store:
                          "pid": os.getpid(), "process_birth": process_birth(os.getpid())}))
             (stage / "bundle").mkdir(mode=0o700)
         try:
-            for name, path in items:
-                target = stage / "bundle" / name; target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-                with os.fdopen(fd, "wb") as destination:
-                    observed = read_file(path, description[name]["bytes"], destination)
-                    destination.flush(); os.fsync(destination.fileno())
-                if observed != description[name]:
-                    raise ValueError("source changed between hashing and copying")
-            if source.is_dir() and [name for name, _ in files_under(source, self.config.max_bundle_files)] != list(description):
-                raise ValueError("source file inventory changed during publication")
+            self._copy_bundle(stage, source, items, description)
             with self.locked():
                 require_future(deadline)
                 target = self.root / "public" / report_id
@@ -489,11 +502,7 @@ class Store:
                     existing = self.record(report_id); self.verify(existing)
                     existing["state"] = "published"; self.save(existing)
                     return self.receipt(existing, "reused", self.catalog_result())
-                record = {"schema": 1, "report_id": report_id, "snapshot": snapshot,
-                          "state": "prepared", "created_at": timestamp(), "origin": socket.gethostname(),
-                          "source": str(source), "url": None}
-                if self.config.base_url:
-                    record["url"] = self.config.base_url + catalog.relative_url(self.flatten(record))
+                record = self._new_record(source, report_id, snapshot)
                 self.save(record)
                 # Completed bytes become visible together. The prepared record
                 # survives failure before the following commit for exact retry.
@@ -504,6 +513,319 @@ class Store:
             with self.locked():
                 if stage.exists():
                     shutil.rmtree(stage)
+
+    def _copy_bundle(self, stage, source, items, description):
+        for name, path in items:
+            target = stage / "bundle" / name; target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "wb") as destination:
+                observed = read_file(path, description[name]["bytes"], destination)
+                destination.flush(); os.fsync(destination.fileno())
+            if observed != description[name]:
+                raise ValueError("source changed between hashing and copying")
+        if source.is_dir() and [name for name, _ in files_under(source, self.config.max_bundle_files)] != list(description):
+            raise ValueError("source file inventory changed during publication")
+
+    def _new_record(self, source, report_id, snapshot):
+        record = {"schema": 1, "report_id": report_id, "snapshot": snapshot,
+                  "state": "prepared", "created_at": timestamp(), "origin": socket.gethostname(),
+                  "source": str(source), "url": None}
+        if self.config.base_url:
+            record["url"] = self.config.base_url + catalog.relative_url(self.flatten(record))
+        return record
+
+    def _view_path(self, report_id):
+        return self.root / "access" / (identity(report_id) + ".json")
+
+    def _last_view(self, record):
+        try:
+            view = read_json(self._view_path(record["report_id"]))
+        except FileNotFoundError:
+            return record["created_at"]
+        if isinstance(view, dict) and view.get("created_at") == record["created_at"]:
+            return max(record["created_at"], expiry_deadline(view.get("viewed_at")))
+        return record["created_at"]
+
+    def record_view(self, report_id, created_at):
+        if not self.config.cache_rotation_enabled:
+            return
+        with self.locked(create=False, cache_admin=True) as exists:
+            if not exists or read_json(self.marker) != CACHE_OWNER:
+                return
+            no_links(self.cache_operation)
+            if self.cache_operation.exists():
+                return
+            try:
+                record = self.record(report_id)
+            except FileNotFoundError:
+                return
+            if record["state"] != "published" or record["created_at"] != created_at:
+                return
+            viewed = max(self._last_view(record), timestamp())
+            path = self._view_path(report_id)
+            owned_directory(path.parent, create=True)
+            atomic_bytes(path, canonical({"created_at": created_at, "viewed_at": viewed}))
+
+    def _forget_view(self, report_id):
+        path = self._view_path(report_id)
+        no_links(path)
+        if path.exists():
+            path.unlink()
+            sync_directory(path.parent)
+
+    def _check_rotation_inventory(self, inventory):
+        if any(r["state"] in ("prepared", "deleting") for r in inventory):
+            raise ValueError("report cache requires settled publications and deletions; inspect doctor/repair")
+        published = {r["report_id"] for r in inventory if r["state"] == "published"}
+        public = self.root / "public"
+        observed = set()
+        for member in public.iterdir():
+            if member.name == "index.html" or member.name.startswith(".write-"):
+                continue
+            if member.name not in published or member.is_symlink() or not member.is_dir():
+                raise ValueError("report cache public inventory differs from metadata; inspect doctor/repair")
+            observed.add(member.name)
+        if observed != published:
+            raise ValueError("report cache public inventory differs from metadata; inspect doctor/repair")
+
+    def _rotation_plan(self, inventory, *, incoming_bytes=None):
+        self._check_rotation_inventory(inventory)
+        if any(record.get("deletion_reason") == "rotated" for record in inventory):
+            raise ValueError("report cache has an unmatched rotation record; inspect doctor/repair")
+        reservations = self.reservations()
+        if reservations:
+            raise ValueError("report cache requires drained staging; inspect doctor/repair")
+        status, _ = self.capacity_status(inventory, [])
+        return rotation.plan(self.config, inventory, status, timestamp(), self._last_view,
+                             incoming_bytes=incoming_bytes)
+
+    def _activation_plan(self):
+        if not self.config.cache_rotation_enabled:
+            raise ValueError("cache activation requires cache_rotation_enabled")
+        if read_json(self.marker) != OWNER:
+            raise ValueError("cache activation requires a legacy store; inspect doctor/repair")
+        inventory = self.records()
+        if any(r.get("deletion_reason") == "expired" for r in inventory):
+            raise ValueError("finish legacy expiry with expire --apply before cache activation")
+        if any((self.root / "trash").iterdir()):
+            raise ValueError("cache activation requires drained trash; inspect doctor/repair")
+        plan = self._rotation_plan(inventory)
+        plan["plan_digest"] = hashlib.sha256(canonical(plan)).hexdigest()
+        return plan
+
+    def preview_rotation(self):
+        with self.locked(read_only=True, create=False) as exists:
+            if not exists:
+                raise ValueError("this store is absent; first publish initializes an opted-in cache")
+            return self._activation_plan()
+
+    def activate_rotation(self, expected_plan):
+        identity(expected_plan)
+        with self.locked(create=False, cache_admin=True) as exists:
+            if not exists:
+                raise ValueError("report store is absent")
+            plan = self._activation_plan()
+            if plan["plan_digest"] != expected_plan:
+                raise ValueError("cache activation plan changed; run cache-preview again")
+            self._verify_victims(plan["victims"])
+            # A legacy writer ignores this inert file while the v1 marker remains.
+            # The atomic marker change admits only v2 recovery before any deletion.
+            self._write_rotation(None, plan["victims"])
+            atomic_bytes(self.marker, canonical(ACTIVATING_OWNER))
+            result = self._resume_rotation(victims_verified=True)
+            return {**plan, **result}
+
+    def deactivate_rotation(self):
+        if self.config.cache_rotation_enabled:
+            raise ValueError("cache deactivation requires the compatible legacy configuration")
+        with self.locked(create=False, cache_admin=True) as exists:
+            if not exists or read_json(self.marker) != CACHE_OWNER:
+                raise ValueError("cache deactivation requires an active cache")
+            no_links(self.cache_operation)
+            inventory = self.records()
+            if (self.cache_operation.exists() or self.reservations()
+                    or any(r["state"] in ("deleting", "prepared") or r.get("deletion_reason") == "rotated"
+                           for r in inventory)):
+                raise ValueError("finish pending report operations before deactivation")
+            status, _ = self.capacity_status(inventory, [])
+            if any(status[key]["used"] > status[key]["limit"] for key in ("reports", "bytes")):
+                raise ValueError("surviving reports exceed the compatible legacy limits")
+            # Clear recency before old writers may replace generations and take over.
+            access = self.root / "access"
+            if access.exists():
+                for path in access.iterdir():
+                    if not path.name.startswith(".write-"):
+                        self._forget_view(path.stem)
+                    else:
+                        no_links(path)
+                        path.unlink()
+                access.rmdir()
+                sync_directory(self.root)
+            atomic_bytes(self.marker, canonical(OWNER))
+            return {"state": "deactivated", "capacity": status}
+
+    def _verify_victims(self, victims):
+        for victim in victims:
+            self.verify(self.record(victim["report_id"]))
+
+    def _write_rotation(self, candidate, victims):
+        journal = canonical({"schema": 1, "candidate": candidate, "victims": victims})
+        if len(journal) > MAX_RECORD:
+            raise ValueError("report cache operation exceeds the metadata read bound")
+        atomic_bytes(self.cache_operation, journal)
+
+    def _read_rotation(self):
+        operation = read_json(self.cache_operation)
+        if (not isinstance(operation, dict) or operation.get("schema") != 1
+                or set(operation) != {"schema", "candidate", "victims"}
+                or not isinstance(operation["victims"], list) or len(operation["victims"]) > MAX_IDENTITIES):
+            raise ValueError("invalid report cache operation")
+        seen = set()
+        for victim in operation["victims"]:
+            if (not isinstance(victim, dict) or set(victim) != {"report_id", "created_at", "reason", "bytes"}
+                    or victim["reason"] not in ("age", "capacity")
+                    or type(victim["bytes"]) is not int or victim["bytes"] < 0):
+                raise ValueError("invalid report cache victim")
+            report_id = identity(victim["report_id"])
+            if report_id in seen or expiry_deadline(victim["created_at"]) != victim["created_at"]:
+                raise ValueError("invalid report cache victim generation")
+            seen.add(report_id)
+        candidate = operation["candidate"]
+        if candidate is not None:
+            if (not isinstance(candidate, dict) or set(candidate) != {"report_id", "created_at", "stage"}
+                    or not isinstance(candidate["stage"], str) or not re.fullmatch(r"[0-9a-f]{32}", candidate["stage"])
+                    or identity(candidate["report_id"]) in seen
+                    or expiry_deadline(candidate["created_at"]) != candidate["created_at"]):
+                raise ValueError("invalid report cache candidate")
+        return operation
+
+    def _finish_candidate(self, candidate, *, verified=False):
+        report_id = candidate["report_id"]
+        target = self.root / "public" / report_id
+        stage = self.root / "staging" / candidate["stage"]
+        no_links(target)
+        no_links(stage)
+        if target.exists():
+            try:
+                record = self.record(report_id)
+            except FileNotFoundError:
+                record = None
+            if record is None or record["created_at"] != candidate["created_at"]:
+                record = self._read_record(stage / "candidate.json", report_id)
+            if record["created_at"] != candidate["created_at"] or record["state"] not in ("prepared", "published"):
+                raise ValueError("report cache candidate generation changed")
+            if not verified:
+                self.verify(record)
+            sync_directory(target.parent)
+            record["state"] = "published"
+            self.save(record)
+        if stage.exists():
+            files_under(stage, 10003)
+            shutil.rmtree(stage)
+            sync_directory(stage.parent)
+        return target.exists()
+
+    def _resume_rotation(self, *, victims_verified=False, candidate_verified=False):
+        operation = self._read_rotation()
+        candidate = operation["candidate"]
+        if candidate is not None and not self._finish_candidate(candidate, verified=candidate_verified):
+            # Publication never crossed the public rename. No victim was touched.
+            self.cache_operation.unlink()
+            sync_directory(self.root)
+            return {"state": "unpublished-cache-candidate"}
+
+        victims = operation["victims"]
+        for victim in victims:
+            report_id = victim["report_id"]
+            try:
+                record = self.record(report_id)
+            except FileNotFoundError:
+                target = self.root / "public" / report_id
+                no_links(target)
+                if target.exists():
+                    raise ValueError("report cache victim metadata is missing for a public snapshot")
+                continue  # A prior attempt durably reaped this exact victim.
+            if record["created_at"] != victim["created_at"] or (
+                    record["state"] != "published" and record.get("deletion_reason") != "rotated"):
+                raise ValueError("report cache victim generation changed")
+            self._delete_locked(record, reason="rotated", verified=victims_verified)
+            self._forget_view(report_id)
+            self._reap_removed(record, "rotated")
+
+        status, _ = self.capacity_status(self.records(), self.reservations())
+        if any(status[key]["used"] + status[key]["reserved"] > status[key]["limit"] for key in ("reports", "bytes")):
+            raise ValueError("finished cache operation still exceeds hard capacity; inspect the configured limits")
+        new_catalog = self.rebuild()
+        if read_json(self.marker) == ACTIVATING_OWNER:
+            atomic_bytes(self.marker, canonical(CACHE_OWNER))
+        self.cache_operation.unlink()
+        sync_directory(self.root)
+        removed = {reason: sum(v["reason"] == reason for v in victims) for reason in ("age", "capacity")}
+        return {"state": "cache-rotation-completed", "catalog": new_catalog,
+                "rotation": {**removed, "removed_bytes": sum(v["bytes"] for v in victims)}}
+
+    def _publish_cache(self, source, items, report_id, snapshot, total, deadline):
+        with self.locked():
+            require_future(deadline)
+            path = self.root / "metadata" / (report_id + ".json")
+            target = self.root / "public" / report_id
+            no_links(target)
+            if path.exists():
+                existing = self.record(report_id)
+                self.check_republication(existing)
+                if existing["state"] == "published":
+                    self.verify(existing)
+                    if rotation.eligible_at(existing, self.config.max_report_age_days) <= timestamp():
+                        raise ValueError("existing temporary report is due for rotation; use a new snapshot")
+                    return self.receipt(existing, "reused", {"state": "unchanged"})
+                if existing["state"] != "deleted":
+                    raise ValueError("unfinished report publication; inspect doctor/repair")
+            if target.exists():
+                raise ValueError("unregistered snapshot exists; inspect doctor/repair")
+            inventory = self.records()
+            if not path.exists() and len(inventory) >= MAX_IDENTITIES:
+                raise ValueError("report metadata history is full; no new identity was stored")
+            if total > self.config.max_store_bytes:
+                raise ValueError("report exceeds the report cache byte limit")
+            plan = self._rotation_plan(inventory, incoming_bytes=total)
+            if shutil.disk_usage(self.root).free < total + 4 * MAX_RECORD:
+                raise ValueError("insufficient disk space to stage a report before rotation")
+
+            stage = self.root / "staging" / uuid.uuid4().hex
+            stage.mkdir(mode=0o700)
+            try:
+                self._prepare_cache_stage(stage, source, items, report_id, snapshot, total)
+                require_future(deadline)
+                self._verify_victims(plan["victims"])
+                require_future(deadline)
+                record = self._new_record(source, report_id, snapshot)
+                atomic_bytes(stage / "candidate.json", canonical(record))
+                candidate = {"report_id": report_id, "created_at": record["created_at"], "stage": stage.name}
+                self._write_rotation(candidate, plan["victims"])
+                (stage / "bundle").rename(target)
+                sync_directory(target.parent)
+                sync_directory(stage)
+                result = self._resume_rotation(victims_verified=True, candidate_verified=True)
+                record["state"] = "published"
+                receipt = self.receipt(record, "created", result["catalog"])
+                return {**receipt, "rotation": result["rotation"]}
+            finally:
+                if not self.cache_operation.exists() and stage.exists():
+                    shutil.rmtree(stage)
+                    sync_directory(stage.parent)
+
+    def _prepare_cache_stage(self, stage, source, items, report_id, snapshot, total):
+        atomic_bytes(stage / "operation.json", canonical({"schema": 1, "operation_id": stage.name,
+                     "report_id": report_id, "reserved_bytes": total,
+                     "pid": os.getpid(), "process_birth": process_birth(os.getpid())}))
+        bundle = stage / "bundle"
+        bundle.mkdir(mode=0o700)
+        self._copy_bundle(stage, source, items, snapshot["files"])
+        self._verify_bundle(bundle, snapshot["files"])
+        for directory, _, _ in os.walk(bundle, topdown=False):
+            sync_directory(directory)
+        sync_directory(stage)
+        sync_directory(stage.parent)
 
     def get(self, report_id):
         with self.locked(read_only=True) as exists:
@@ -533,6 +855,8 @@ class Store:
             row = self.flatten(record)
             receipt = self.receipt(record)
             row.update({key: receipt[key] for key in ("url", "catalog_url", "project_url")})
+            if "retention" in receipt:
+                row["retention"] = receipt["retention"]
             rows.append(row)
         return {"reports": rows, "next_cursor": rows[-1]["report_id"] if rows and offset + limit < len(records) else None,
                 "total": len(records)}
@@ -543,11 +867,13 @@ class Store:
             if not exists:
                 raise ValueError("report store is absent")
             self._delete_locked(self.record(report_id))
+            if self.config.cache_rotation_enabled:
+                self._forget_view(report_id)
             return {"report_id": report_id, "state": "deleted", "catalog": self.catalog_result()}
 
-    def _delete_locked(self, record, *, expired=False):
+    def _delete_locked(self, record, *, reason=None, verified=False):
         public = self.root / "public" / record["report_id"]
-        automatic = expired or record.get("deletion_reason") == "expired"
+        automatic = reason or record.get("deletion_reason") in ("expired", "rotated")
         if record["state"] == "deleted":
             if automatic:
                 no_links(public)
@@ -558,10 +884,11 @@ class Store:
         if record["state"] not in ("published", "deleting"):
             raise ValueError("uncommitted report needs explicit repair before deletion")
         if record["state"] == "published":
-            self.verify(record)
+            if not verified:
+                self.verify(record)
             record.update(state="deleting", trash_id=uuid.uuid4().hex)
-            if expired:
-                record["deletion_reason"] = "expired"
+            if reason is not None:
+                record["deletion_reason"] = reason
             self.save(record)
         trash = self.root / "trash" / record["trash_id"]
         no_links(public); no_links(trash)
@@ -574,13 +901,13 @@ class Store:
         record.update(state="deleted", deleted_at=timestamp()); self.save(record)
         self.remove_trash(record)
 
-    def _reap_expired(self, record):
+    def _reap_removed(self, record, reason):
         report_id = record["report_id"]
         public = self.root / "public" / report_id
         trash = self.root / "trash" / record["trash_id"]
-        if (record.get("deletion_reason") != "expired" or record["state"] != "deleted"
+        if (record.get("deletion_reason") != reason or record["state"] != "deleted"
                 or public.exists() or trash.exists()):
-            raise ValueError("automatic expiry has unfinished public or trash state")
+            raise ValueError("automatic removal has unfinished public or trash state")
         no_links(public); no_links(trash)
         sync_directory(public.parent); sync_directory(trash.parent)
         path = self.root / "metadata" / (report_id + ".json")
@@ -594,6 +921,8 @@ class Store:
                       key=lambda record: (record["snapshot"]["expires_at"], record["report_id"]))
 
     def expire(self, *, apply=False, limit=100):
+        if apply and self.config.cache_rotation_enabled:
+            raise ValueError("report cache expiry is applied on publication or cache activation")
         if type(apply) is not bool:
             raise ValueError("expiry apply must be boolean")
         if type(limit) is not int or not 1 <= limit <= MAX_EXPIRY_BATCH:
@@ -612,8 +941,8 @@ class Store:
                 for record in selected:
                     report_id = record["report_id"]
                     try:
-                        self._delete_locked(record, expired=True)
-                        self._reap_expired(record)
+                        self._delete_locked(record, reason="expired")
+                        self._reap_removed(record, "expired")
                     except (OSError, ValueError) as error:
                         result["failures"].append({"report_id": report_id, "detail": str(error)[:1024]})
                     else:
@@ -631,6 +960,8 @@ class Store:
             return {"store": "absent", "data_root": str(self.root), "base_url": self.config.base_url,
                     "delivery": "unconfigured" if self.config.base_url is None else "unchecked", "gaps": [],
                     "capacity": status, "expiry": {"eligible": 0, "deferred": 0}}
+        owner = read_json(self.marker)
+        cache = owner in (CACHE_OWNER, ACTIVATING_OWNER)
         records = self.records(); known = {r["report_id"] for r in records}
         gaps = [{"report_id": r["report_id"], "state": r["state"]} for r in records if r["state"] in ("prepared", "deleting")]
         gaps += [{"report_id": r["report_id"], "state": "missing_snapshot"} for r in records
@@ -648,33 +979,63 @@ class Store:
             reservations = self.reservations()
             status, _ = self.capacity_status(records, reservations)
             reserved = {report_id for report_id, _ in reservations}
-            due = self._expired_records(records, timestamp())
+            now = timestamp()
+            if cache:
+                due = [r for r in records if r["state"] == "published"
+                       and rotation.eligible_at(r, self.config.max_report_age_days) <= now]
+            else:
+                due = self._expired_records(records, now)
             deferred = sum(record["report_id"] in reserved for record in due)
             expiry = {"eligible": len(due) - deferred, "deferred": deferred}
         except (OSError, ValueError) as error:
             status = {"state": "unavailable", "detail": str(error)[:1024]}
             expiry = {"state": "unavailable"}
-        return {"store": "initialized", "data_root": str(self.root), "base_url": self.config.base_url,
+        return {"cache_rotation": {"active": cache,
+                                   "pending": cache and (owner == ACTIVATING_OWNER or self.cache_operation.exists())},
+                "store": "initialized", "data_root": str(self.root), "base_url": self.config.base_url,
                 "published": sum(r["state"] == "published" for r in records), "gaps": gaps,
                 "staging": stages, "trash": [p.name for p in (self.root / "trash").iterdir()] if (self.root / "trash").exists() else [],
                 "capacity": status, "expiry": expiry,
                 "catalog": "current" if actual_index == expected_index else "stale"}
+
+    @staticmethod
+    def _repair_unreserved_stage(stage):
+        if not re.fullmatch(r"[0-9a-f]{32}", stage.name) or not stage.is_dir() or stage.is_symlink():
+            return False
+        owned_directory(stage)
+        members = list(stage.iterdir())
+        if members:
+            # A process may die during the first atomic write, before the
+            # reservation exists. No publisher can still write it under this lock.
+            member = members[0]
+            stat_info = member.lstat()
+            if (len(members) != 1 or not re.fullmatch(r"\.write-[0-9a-f]{32}", member.name)
+                    or not stat.S_ISREG(stat_info.st_mode) or stat_info.st_uid != os.getuid()):
+                return False
+            member.unlink()
+        stage.rmdir()
+        sync_directory(stage.parent)
+        return True
 
     def repair(self, *, apply=False):
         preview = self.doctor()
         if not apply or preview["store"] == "absent":
             return {"applied": False, "preview": preview}
         repaired = []
-        with self.locked():
+        with self.locked(create=False, cache_admin=True):
+            owner = read_json(self.marker)
+            self._require_writer(owner, repair=True)
+            if owner == ACTIVATING_OWNER or (owner == CACHE_OWNER and self.cache_operation.exists()):
+                result = self._resume_rotation()
+                repaired.append(result["state"])
             for record in self.records():
                 if record["state"] == "prepared" and (self.root / "public" / record["report_id"]).exists():
                     self.verify(record); record["state"] = "published"; self.save(record)
                     repaired.append(record["report_id"])
             active_reports = set()
             for stage in (self.root / "staging").iterdir():
-                if (re.fullmatch(r"[0-9a-f]{32}", stage.name) and stage.is_dir()
-                        and not stage.is_symlink() and not any(stage.iterdir())):
-                    stage.rmdir(); repaired.append("empty-staging:" + stage.name)
+                if self._repair_unreserved_stage(stage):
+                    repaired.append("empty-staging:" + stage.name)
                     continue
                 operation = read_json(stage / "operation.json")
                 if (operation.get("schema") != 1 or operation.get("operation_id") != stage.name
@@ -683,8 +1044,9 @@ class Store:
                         or not isinstance(operation.get("process_birth"), str)):
                     raise ValueError("unrecognized staging operation; no cleanup attempted")
                 identity(operation.get("report_id"))
-                if process_birth(operation["pid"]) != operation["process_birth"]:
-                    files_under(stage, 10002); shutil.rmtree(stage)
+                if owner == CACHE_OWNER or process_birth(operation["pid"]) != operation["process_birth"]:
+                    files_under(stage, 10003); shutil.rmtree(stage)
+                    sync_directory(stage.parent)
                     repaired.append("staging:" + stage.name)
                 else:
                     active_reports.add(operation["report_id"])

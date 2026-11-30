@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from dataclasses import replace
+from http.client import HTTPConnection
 import io
 import json
 import os
@@ -17,7 +18,7 @@ import time
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
-from urllib.request import build_opener, ProxyHandler, Request
+from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler, Request
 
 from codex_plus.reports.config import Config, load
 from codex_plus.reports import cli, hosting, mcp, server
@@ -37,8 +38,8 @@ class ServerTests(unittest.TestCase):
         self.opener = build_opener(ProxyHandler({}))
         self.store = Store(self.options)
 
-    def web(self):
-        web = server.make_server(self.options)
+    def web(self, options=None):
+        web = server.make_server(options or self.options)
         Thread(target=web.serve_forever, daemon=True).start()
         self.addCleanup(web.server_close); self.addCleanup(web.shutdown)
         return f'http://127.0.0.1:{self.port}'
@@ -63,6 +64,117 @@ class ServerTests(unittest.TestCase):
         with self.opener.open(f'http://127.0.0.1:{self.port}/reports/_server-health', timeout=3) as response:
             value = json.load(response)
             self.assertEqual(value['component'], 'codex-report-server'); self.assertNotIn('data_root', value)
+            self.assertNotIn('cache_view_tracking', value)
+
+    def test_cache_view_tracking_records_only_successful_registered_entrypoint_gets(self):
+        options = replace(self.options, cache_rotation_enabled=True)
+        store = Store(options)
+
+        def publish(name, files, entrypoint):
+            source = self.root / name; source.mkdir()
+            for path, body in files.items():
+                target = source / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(body)
+            return store.publish(source, name, entrypoint=entrypoint)
+
+        root_entry = publish('root-entry', {'index.html': '<h1>Root</h1>',
+                                           'index.htm': '<h1>Unregistered alternative</h1>',
+                                           'assets/app.js': 'loaded',
+                                           'nested/index.html': '<h1>Nested</h1>'}, 'index.html')
+        nested_entry = publish('nested-entry', {'index.html': '<h1>Root</h1>',
+                                                 'nested/index.html': '<h1>Nested entry</h1>'},
+                               'nested/index.html')
+        htm_entry = publish('htm-entry', {'index.htm': '<h1>HTM</h1>'}, 'index.htm')
+        unicode_entry = publish('unicode-entry', {'index.html': '<h1>Other</h1>',
+                                                   'résumé.html': '<h1>Unicode entry</h1>'},
+                                'résumé.html')
+        base = self.web(options) + '/reports/'
+
+        class NoRedirect(HTTPRedirectHandler):
+            def redirect_request(self, request, fp, code, message, headers, new_url):
+                return None
+
+        no_redirect = build_opener(ProxyHandler({}), NoRedirect())
+        with patch.object(Store, 'record_view', autospec=True) as record_view:
+            with self.opener.open(base + root_entry['report_id'] + '/', timeout=3) as response:
+                self.assertEqual(response.status, 200); self.assertIn(b'Root', response.read())
+            with self.opener.open(base + root_entry['report_id'] + '/index.html?view=1', timeout=3) as response:
+                self.assertEqual(response.status, 200); response.read()
+            with self.opener.open(base + root_entry['report_id'] + '/assets/app.js', timeout=3) as response:
+                self.assertEqual(response.status, 200); response.read()
+            with self.opener.open(base + root_entry['report_id'] + '/nested/', timeout=3) as response:
+                self.assertEqual(response.status, 200); response.read()
+            with self.opener.open(Request(base + root_entry['report_id'] + '/', method='HEAD'), timeout=3) as response:
+                self.assertEqual(response.status, 200); response.read()
+
+            with self.assertRaises(HTTPError) as redirect:
+                no_redirect.open(base + nested_entry['report_id'] + '/nested', timeout=3)
+            self.assertEqual(redirect.exception.code, 301); redirect.exception.close()
+            with self.opener.open(base + nested_entry['report_id'] + '/nested/', timeout=3) as response:
+                self.assertEqual(response.status, 200); response.read()
+            with self.opener.open(base + nested_entry['report_id'] + '/nested/index.html', timeout=3) as response:
+                self.assertEqual(response.status, 200); response.read()
+
+            with self.opener.open(base + htm_entry['report_id'] + '/', timeout=3) as response:
+                self.assertEqual(response.status, 200); response.read()
+            with self.opener.open(base + htm_entry['report_id'] + '/index.htm', timeout=3) as response:
+                self.assertEqual(response.status, 200); response.read()
+            with self.opener.open(base + unicode_entry['report_id'] + '/r%C3%A9sum%C3%A9.html?x=1', timeout=3) as response:
+                self.assertEqual(response.status, 200); self.assertIn(b'Unicode entry', response.read())
+
+            with self.assertRaises(HTTPError) as missing:
+                self.opener.open(base + root_entry['report_id'] + '/missing.html', timeout=3)
+            self.assertEqual(missing.exception.code, 404); missing.exception.close()
+            with self.assertRaises(HTTPError) as redirect:
+                no_redirect.open(base + root_entry['report_id'], timeout=3)
+            self.assertEqual(redirect.exception.code, 301); redirect.exception.close()
+            with self.opener.open(base, timeout=3) as response:
+                self.assertEqual(response.status, 200); response.read()
+            with self.opener.open(base + '_server-health', timeout=3) as response:
+                health_value = json.load(response)
+                self.assertIs(health_value['cache_view_tracking'], True)
+            with self.opener.open(Request(base + root_entry['report_id'] + '/',
+                                          headers={'User-Agent': 'codex-plus-report/1'}), timeout=3) as response:
+                self.assertEqual(response.status, 200); response.read()
+            with self.opener.open(Request(base + root_entry['report_id'] + '/',
+                                          headers={'User-Agent': 'Codex-plus-report/1'}), timeout=3) as response:
+                self.assertEqual(response.status, 200); response.read()
+
+            self.assertEqual(
+                [(args[1], args[2]) for args, _ in record_view.call_args_list],
+                [(root_entry['report_id'], root_entry['created_at']),
+                 (root_entry['report_id'], root_entry['created_at']),
+                 (nested_entry['report_id'], nested_entry['created_at']),
+                 (nested_entry['report_id'], nested_entry['created_at']),
+                 (htm_entry['report_id'], htm_entry['created_at']),
+                 (htm_entry['report_id'], htm_entry['created_at']),
+                 (unicode_entry['report_id'], unicode_entry['created_at']),
+                 (root_entry['report_id'], root_entry['created_at'])])
+
+            connection = HTTPConnection('127.0.0.1', self.port, timeout=3)
+            self.addCleanup(connection.close)
+            target = f'/reports/{root_entry["report_id"]}/index.html'
+            connection.request('GET', target)
+            initial = connection.getresponse()
+            modified = initial.getheader('Last-Modified')
+            self.assertIsNotNone(modified)
+            self.assertEqual(initial.status, 200); initial.read()
+            connection.request('GET', target, headers={'If-Modified-Since': modified})
+            cached = connection.getresponse()
+            self.assertEqual(cached.status, 304); self.assertEqual(cached.read(), b'')
+
+            deadline = time.monotonic() + 1
+            while record_view.call_count < 10 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(record_view.call_count, 10)
+
+            record_view.side_effect = OSError('simulated view-recording failure')
+            with self.opener.open(base + root_entry['report_id'] + '/', timeout=3) as response:
+                self.assertEqual(response.status, 200); self.assertIn(b'Root', response.read())
+            with patch.object(Store, 'record', side_effect=ValueError('simulated metadata read failure')):
+                with self.opener.open(base + root_entry['report_id'] + '/', timeout=3) as response:
+                    self.assertEqual(response.status, 200); self.assertIn(b'Root', response.read())
 
     def test_http_expiry_removes_temporary_link_and_preserves_durable_bytes(self):
         source = self.root / "report.html"

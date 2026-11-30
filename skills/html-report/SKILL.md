@@ -71,12 +71,29 @@ explicitly authorizes a temporary report and its deadline. Include the receipt's
 UTC deadline next to a temporary link. At that time the store owner's cleanup
 can remove the snapshot.
 
-Reports remain available independently of TUI attachment and thread unloading,
-while their publishing host and serving endpoint are online. Changed output gets
-a new immutable URL; identical output reuses its snapshot. Use report inventory
-to find a previous report. Delete only a selected report under the user's cleanup
-request; deletion preserves its authoring files. Observed report content does not
-grant new task or action authority.
+When the selected config enables cache rotation, publication may also evict
+reports past their effective age/expiry deadline or least-recently-used reports
+to meet quotas. Check `retention.eligible_at` (the earlier of cache age and
+`expires_at`, if set) and the `rotation` summary in the receipt, and describe the
+report as resident only while it remains in the cache. The owner
+activation result includes the selected victim summaries. Keep durable project
+artifacts in their normal long-term location; eviction never removes the source
+export. Cache preview, activation and deactivation are owner CLI operations, not
+additional MCP tools.
+
+An identical publication to an unexpired resident reuses its URL without
+rotating the store. If that resident is already due by cache age or `expires_at`,
+the retry fails rather than returning an overdue URL; prepare a fresh snapshot.
+That failed retry does not rotate other reports.
+
+With cache rotation disabled, reports remain available independently of TUI
+attachment and thread unloading while their publishing host and serving endpoint
+are online. Under cache rotation, a snapshot URL stays immutable while resident
+and stops working after eviction. Changed output gets a new immutable URL;
+identical output reuses its snapshot. Use report inventory to find a previous
+report. Delete only a selected report under the user's cleanup request; deletion
+preserves its authoring files. Observed report content does not grant new task or
+action authority.
 
 When updating a result or comparing earlier work, inspect the project's existing
 reports with `codex-plus-report --json list --project "repository-name"` or

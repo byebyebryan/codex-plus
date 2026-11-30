@@ -52,9 +52,12 @@ publisher rejects symlinks, escaping paths and special files.
 Publishing the same files, entrypoint, title and project reuses the snapshot.
 Changing any of them creates a new immutable link. The conventional store is `~/.local/share/codex-plus/reports`.
 Moving or deleting your export leaves the stored copy accessible. Ordinary
-reports stay until you select them for deletion. When capacity is exhausted,
-the publisher refuses new snapshots. An identical publication can still reuse
-its existing URL.
+reports stay until you select them for deletion when cache rotation is disabled.
+With opted-in cache rotation, a publish may remove reports past their effective
+age/expiry deadline or least-recently-used reports to stay within the configured
+quotas. An identical publication to an unexpired resident reuses its URL without
+rotating the store. If that resident is already due by age or `expires_at`, the
+identical retry errors and does not rotate; publish a fresh snapshot instead.
 
 ### Read the receipt
 
@@ -148,6 +151,58 @@ expiry releases the payload and identity reservation. Its old URL returns
 404. The source export and ordinary snapshots remain available. A failed
 partial cleanup can be retried, and outstanding reservations can be inspected
 with `doctor` and `repair`.
+
+### Rotate an opted-in report cache
+
+Cache rotation is opt-in. Existing configs and stores keep the legacy behavior
+until an owner enables and explicitly activates it. In cache mode, reports become
+eligible by age from their creation time and may be evicted least-recently-used
+to satisfy byte or report-count limits. The defaults are 60 days, 8 GiB and
+1,000 reports. `max_report_age_days` accepts an integer from 1 through 3650;
+`max_store_bytes` can override the byte cap. With rotation disabled, an omitted
+byte cap keeps the historical 5 GiB default.
+
+Rotation is passive: ordinary publish activity applies it, with no hourly timer.
+Preview, identical retries to unexpired residents, `get`, `list`, and other read
+paths do not rotate; activation is the explicit initial trim. The source export
+is never removed. An evicted snapshot URL stops working, but a resident snapshot
+keeps its original immutable URL. Store reports here only when their retention
+fits this policy; keep durable project artifacts in their usual long-term
+location.
+
+Set `cache_rotation_enabled = true` in the selected report config, then review
+the current store before enabling rotation:
+
+```sh
+codex-plus-report --config /absolute/report.toml --json cache-preview
+codex-plus-report --config /absolute/report.toml --json cache-activate --expected-plan PLAN_DIGEST
+```
+
+Preview is read-only and works with a legacy store marker. Activation performs
+the explicit initial trim only when its plan digest still matches. The result
+includes the applied plan and exact evicted report summaries; each victim's
+`age` or `capacity` reason explains its selection. Publish receipts can include
+the effective `retention.eligible_at` (the earlier of its cache-age deadline and
+`expires_at`, if set) and aggregate `rotation` counts. Later cache-enabled
+publishes may evict reports under the same rules. Read the preview again if the
+digest changed. The four report MCP tools stay the same; when the
+selected config enables cache rotation, `report_publish` is marked destructive.
+MCP has no cache lifecycle tools.
+
+For rollback, prepare a compatible config that points to the same `data_root`,
+omits both cache-specific keys (`cache_rotation_enabled` and
+`max_report_age_days`) and restores the intended legacy quotas (normally 5 GiB
+and 1,000 reports). Omitting those keys lets the previous report CLI read the
+config after rollback. Use it with the preview.33 deactivation command:
+
+```sh
+codex-plus-report --config /absolute/report-legacy.toml cache-deactivate
+```
+
+If cleanup was interrupted, first use the active cache config with the existing
+`repair --apply` operation to finish verified prepared work, deletions and
+trash cleanup. After deactivation completes with the legacy marker restored,
+switch writers to the compatible config and older report CLI if needed.
 
 For automatic cleanup, the store owner can schedule `expire --apply`. For
 example, install these user units for the selected publisher and config, then

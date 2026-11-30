@@ -27,13 +27,33 @@ def readable(value):
         if value.get("expires_at"):
             output.append("Temporary report deadline: " + value["expires_at"] +
                           " (eligible for owner-scheduled cleanup).")
+        retention = value.get("retention")
+        if isinstance(retention, dict) and retention.get("eligible_at"):
+            output.append("Cache rotation eligibility: " + retention["eligible_at"] + ".")
+        rotation = value.get("rotation")
+        if isinstance(rotation, dict):
+            evicted = rotation.get("evicted")
+            if isinstance(evicted, list):
+                output.append(f"Cache rotation evicted {len(evicted)} report(s).")
+                for report in evicted:
+                    label = report.get("title") or report.get("report_id", "unknown report")
+                    output.append(f'  {label} ({report.get("reason", "rotation")})')
+            elif any(type(rotation.get(reason)) is int for reason in ("age", "capacity")):
+                age = rotation.get("age", 0)
+                capacity = rotation.get("capacity", 0)
+                output.append(f"Cache rotation evicted {age + capacity} report(s) "
+                              f"(age: {age}, capacity: {capacity}).")
         output.append("Report ID: " + value["report_id"])
         return "\n".join(output)
     if "reports" in value:
         lines = []
         for row in value["reports"]:
             lines.extend((row["title"], row.get("url") or row["report_id"]))
-            if row.get("expires_at"):
+            retention = row.get("retention")
+            eligible_at = retention.get("eligible_at") if isinstance(retention, dict) else None
+            if eligible_at:
+                lines.append(f'Eligible for cache rotation from {eligible_at}')
+            elif row.get("expires_at"):
                 lines.append(f'Eligible for cleanup from {row["expires_at"]}')
         return "\n".join(lines) or "No published reports."
     return json.dumps(value, indent=2, ensure_ascii=False)
@@ -58,10 +78,15 @@ def main(argv=None):
     expire = commands.add_parser("expire", help="Inspect or remove temporary reports past their deadline")
     expire.add_argument("--limit", type=int, default=100, help="Maximum records to inspect (default: 100; maximum: 200)")
     expire.add_argument("--apply", action="store_true", help="Delete eligible temporary snapshots")
+    commands.add_parser("cache-preview", help="Preview age and capacity cache rotation without changing the store")
+    activate = commands.add_parser("cache-activate", help="Activate cache rotation after reviewing its exact plan")
+    activate.add_argument("--expected-plan", required=True, help="Plan digest returned by cache-preview")
+    commands.add_parser("cache-deactivate", help="Disable cache rotation while keeping the store compatible")
     commands.add_parser("catalog-rebuild")
     args = parser.parse_args(argv)
     try:
-        store = Store(load(args.config, data_root=args.data_root))
+        config = load(args.config, data_root=args.data_root)
+        store = Store(config)
         if args.command == "publish":
             value = store.publish(args.source, args.title, entrypoint=args.entrypoint, project=args.project,
                                   expires_at=args.expires_at)
@@ -75,6 +100,9 @@ def main(argv=None):
             if args.check_hosting: value["hosting"] = inspect_hosting(store.config)
         elif args.command == "repair": value = store.repair(apply=args.apply)
         elif args.command == "expire": value = store.expire(apply=args.apply, limit=args.limit)
+        elif args.command == "cache-preview": value = store.preview_rotation()
+        elif args.command == "cache-activate": value = store.activate_rotation(args.expected_plan)
+        elif args.command == "cache-deactivate": value = store.deactivate_rotation()
         else:
             if not store.initialized(): raise ValueError("report store is absent")
             with store.locked(): value = {"catalog": store.rebuild()}

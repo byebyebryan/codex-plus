@@ -67,6 +67,34 @@ A store full of durable reports still needs an operator to select reports for
 deletion before publication can resume. The sweep cannot reclaim durable
 slots. [Operator procedure](html-report-usage.md#check-capacity-and-expire-temporary-reports)
 
+## Opt-in cache rotation
+
+Stores that opt in use a default limit of 1,000 snapshots and 8 GiB and a
+maximum age of 60 days from publication. An explicit earlier deadline still
+applies. Age eligibility is evaluated on a valid new publish or initial
+activation. A qualifying HTTP GET for the registered report entrypoint records
+recency for capacity eviction. Internal delivery checks, asset requests and
+catalog views leave recency alone. A snapshot with no recorded view sorts by
+publication time, with publication time and identity breaking ties.
+
+After removing age-eligible snapshots, a publish that still exceeds either
+quota selects least-recently-viewed snapshots until both dimensions have 5%
+headroom where possible. The publisher hashes, stages, reads back and syncs
+the candidate before journaling the exact generations selected for removal.
+Once the candidate is public, recovery finishes that plan and makes the
+catalog current. Until then a failure can abandon the candidate and leave
+the existing library intact. The operation occupies at most one extra bundle
+and one available metadata identity. Manual deletion history is retained.
+
+The owner migrates a settled store using `cache-preview` and an exact preview
+digest. The new store marker fences older publishers before the first removal.
+The owner can finish a pending operation with `repair --apply` and return
+surviving snapshots to the prior component using a compatible configuration
+and `cache-deactivate`. Archived exports remain the source for recreating a
+snapshot removed by the cache. A direct cutover ranks snapshots without view
+history by publication time. Qualify the installed CLI, actual HTTP
+entrypoint requests and a fresh MCP session for the opted-in store.
+
 ## Scope and finish line
 
 Deliver a report publisher usable from ordinary agent sessions on Starship, Snap

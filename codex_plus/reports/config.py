@@ -60,10 +60,14 @@ class Config:
     catalog_enabled: bool = True
     max_bundle_bytes: int = 100 * 1024 * 1024
     max_bundle_files: int = 2000
-    max_store_bytes: int = 5 * 1024 * 1024 * 1024
+    # `None` lets an explicitly opted-in cache use its larger default while
+    # preserving the historical 5 GiB limit for ordinary stores.
+    max_store_bytes: int | None = None
     max_store_reports: int = 1000
     server_bind: str | None = None
     server_autostart: bool = False
+    cache_rotation_enabled: bool = False
+    max_report_age_days: int = 60
 
     def __post_init__(self):
         object.__setattr__(self, "data_root", absolute_path(self.data_root))
@@ -76,6 +80,13 @@ class Config:
             raise ValueError("catalog_enabled must be boolean")
         if type(self.server_autostart) is not bool:
             raise ValueError("server_autostart must be boolean")
+        if type(self.cache_rotation_enabled) is not bool:
+            raise ValueError("cache_rotation_enabled must be boolean")
+        if type(self.max_report_age_days) is not int or not 1 <= self.max_report_age_days <= 3650:
+            raise ValueError("max_report_age_days must be an integer from 1 through 3650")
+        if self.max_store_bytes is None:
+            object.__setattr__(self, "max_store_bytes", (8 if self.cache_rotation_enabled else 5)
+                               * 1024 * 1024 * 1024)
         for name in ("max_bundle_bytes", "max_bundle_files", "max_store_bytes", "max_store_reports"):
             if type(getattr(self, name)) is not int or getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be a positive integer")

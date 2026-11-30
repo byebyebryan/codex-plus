@@ -19,8 +19,8 @@ class ReportPackageTests(unittest.TestCase):
         self.content.update(package.plugins())
         self.metadata = package.manifest(self.content, "1" * 40)
 
-    def archive(self, extra=None, changed=None, metadata=None):
-        content = dict(self.content); content.update(changed or {})
+    def archive(self, extra=None, changed=None, metadata=None, content=None):
+        content = dict(self.content if content is None else content); content.update(changed or {})
         content["report.json"] = json.dumps(metadata or self.metadata).encode()
         target = self.root / ("archive-" + str(len(list(self.root.glob("archive-*")))) + ".tar.gz")
         with tarfile.open(target, "w:gz") as archive:
@@ -77,7 +77,7 @@ class ReportPackageTests(unittest.TestCase):
     def test_released_unified_previews_remain_verifiable(self):
         for number in range(9, int(package.VERSION.rsplit('.', 1)[1])):
             version = '0.1.0-preview.' + str(number)
-            self.content = {name: value for name, value in self.content.items() if name in package.FILES}
+            self.content = {name: value for name, value in self.content.items() if name in package.PREVIEW_32_FILES}
             self.content['codex_plus/__init__.py'] = ('VERSION = ' + repr(version) + '\n').encode()
             self.content.update(package.plugins(version))
             revision = str(number % 10) * 40
@@ -99,13 +99,13 @@ class ReportPackageTests(unittest.TestCase):
 
     def test_selected_release_is_verified_and_old_path_survives_selection(self):
         prefix = self.root / "installed"
-        previous_version = "0.1.0-preview.30"
-        previous_content = dict(self.content)
+        previous_version = "0.1.0-preview.32"
+        previous_content = {name: self.content[name] for name in package.PREVIEW_32_FILES}
         previous_content['codex_plus/__init__.py'] = ("VERSION = " + repr(previous_version) + "\n").encode()
         previous_content.update(package.plugins(previous_version))
         previous_metadata = package.manifest(previous_content, "0" * 40)
         previous_metadata['version'] = previous_version
-        previous = package.install(self.archive(changed=previous_content, metadata=previous_metadata), prefix)
+        previous = package.install(self.archive(content=previous_content, metadata=previous_metadata), prefix)
         package.activate(prefix, "0" * 40)
         self.assertEqual(package.verify_install(previous)['version'], previous_version)
 
