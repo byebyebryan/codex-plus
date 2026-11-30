@@ -78,8 +78,11 @@ def verify_http(url, expected, *, timeout=5):
 
 def check_delivery(store, receipt, *, timeout=5):
     if not receipt.get("url"):
-        return {"state": "unavailable", "detail": "hosting is unconfigured; the local snapshot is retained"}
-    record = store.record(receipt["report_id"])
+        return {"state": "unavailable", "detail": "hosting is unconfigured"}
+    try:
+        record = store.record(receipt["report_id"])
+    except FileNotFoundError:
+        return {"state": "unavailable", "detail": "report metadata is no longer available"}
     if record["state"] != "published":
         return {"state": "unavailable", "detail": "report is not published"}
     expected = record["snapshot"]["files"][record["snapshot"]["entrypoint"]]

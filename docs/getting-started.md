@@ -96,10 +96,11 @@ the components fit together.
 
 ## Released and source features
 
-**v0.1.0-preview.30** supplies the released workflows shown in these guides. Release archives for workers, monitoring and reporting share a version and source commit. An existing MCP process adopts the selected archive on reconnect. [Release verification](runtime-distribution.md#one-codex-plus-release).
+**v0.1.0-preview.32** supplies the released workflows shown in these guides. Release archives for workers, monitoring and reporting share a version and source commit. An existing MCP process adopts the selected archive on reconnect. [Release verification](runtime-distribution.md#one-codex-plus-release).
 
 | Available in | What to expect |
 | --- | --- |
+| Added in preview.32 | Reporting checks the verified snapshot link for browser handoff. [Temporary report retention](html-report-usage.md#check-capacity-and-expire-temporary-reports) adds quota visibility and owner-scheduled cleanup. |
 | Changed in preview.30 | Luna workflows verify execution evidence. [Routing diagnostics](routing-diagnostics.md) preserve study assignments across primary changes and recover usage after failed turns. |
 | Added in preview.29 | Both adaptive workflows can [run independent assignments in parallel](workers.md#working-in-parallel), including implementation. |
 | Added in preview.28 | Astra primaries can opt into [bounded Sol delegation](workers.md#optional-escalation) and a [private daily study](routing-diagnostics.md#astra-primary-daily-study). |

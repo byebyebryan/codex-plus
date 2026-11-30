@@ -4,16 +4,21 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from html.parser import HTMLParser
 import json
+import os
 from pathlib import Path
 import shutil
 import tempfile
-from threading import Thread
+from threading import Event, Thread
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
-from codex_plus.reports import catalog, config, hosting
+from codex_plus.reports import catalog, config, hosting, store as store_module
 from codex_plus.reports.store import Store, canonical
+
+
+BEFORE = "2030-01-01T00:00:00.000000+00:00"
+DEADLINE = "2030-01-02T00:00:00.000000+00:00"
 
 
 class CatalogPage(HTMLParser):
@@ -289,6 +294,202 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(bounded.publish(self.bundle, "First")["publication"], "reused")
         with self.assertRaisesRegex(ValueError, "capacity"): bounded.publish(self.bundle, "Second")
         self.assertTrue(Path(report["snapshot_path"]).exists())
+
+    def test_doctor_quota_reports_absent_store_and_warns_before_admission_fails(self):
+        bounded = Store(config.Config(self.root / "bounded", max_bundle_bytes=200,
+                                     max_store_bytes=200, max_store_reports=5))
+        absent = bounded.doctor()
+        self.assertEqual(absent["capacity"]["reports"], {"used": 0, "reserved": 0, "limit": 5, "remaining": 5})
+        self.assertFalse(bounded.root.exists())
+        report = bounded.publish(self.bundle, "First")
+        with bounded.locked():
+            for i in range(3):
+                path = bounded.root / "staging" / f"{i:032x}"
+                path.mkdir()
+                (path / "operation.json").write_bytes(canonical({
+                    "schema": 1, "report_id": f"{i:064x}", "reserved_bytes": 36,
+                }))
+        status = bounded.doctor()["capacity"]
+        self.assertEqual(status["reports"], {"used": 1, "reserved": 3, "limit": 5, "remaining": 1})
+        self.assertEqual(status["bytes"], {"used": report["byte_count"], "reserved": 108, "limit": 200,
+                                           "remaining": 92 - report["byte_count"]})
+        self.assertEqual(status["warnings"], ["reports", "bytes"])
+        with self.assertRaisesRegex(ValueError, "capacity"):
+            bounded.publish(self.bundle, "Second")
+
+    def test_temporary_deadline_is_normalized_and_durable_identity_stays_distinct(self):
+        with patch.object(store_module, "timestamp", return_value=BEFORE):
+            durable = self.publish()
+            temporary = self.publish(expires_at="2030-01-02T01:00:00+01:00")
+            same = self.publish(expires_at="2030-01-02T00:00:00Z")
+            again = self.publish()
+        self.assertEqual(temporary["expires_at"], DEADLINE)
+        self.assertEqual(temporary["url"], same["url"])
+        self.assertEqual(same["publication"], "reused")
+        self.assertEqual(durable["url"], again["url"])
+        self.assertNotEqual(durable["url"], temporary["url"])
+        self.assertNotIn("expires_at", durable)
+        self.assertNotIn("expires_at", self.store.record(durable["report_id"])["snapshot"])
+        dates = [row["expires_at"] for row in self.store.list()["reports"] if "expires_at" in row]
+        self.assertEqual(dates, [DEADLINE])
+        self.assertIn("Temporary through 2030-01-02 00:00:00 UTC", (self.store.root / "public/index.html").read_text())
+
+    def test_expiry_preview_and_apply_release_quota_for_only_the_selected_temporary_report(self):
+        bounded = Store(config.Config(self.root / "bounded", self.options.base_url, max_store_reports=2))
+        self.assertEqual(bounded.expire()["eligible_count"], 0)
+        self.assertFalse(bounded.root.exists())
+        with patch.object(store_module, "timestamp", return_value=BEFORE):
+            durable = bounded.publish(self.bundle, "Durable")
+            temporary = bounded.publish(self.bundle, "Temporary", expires_at=DEADLINE)
+            self.assertEqual(bounded.expire()["eligible"], [])
+        durable_file = Path(durable["snapshot_path"]) / "index.html"
+        before_bytes = durable_file.read_bytes()
+        with patch.object(store_module, "timestamp", return_value=DEADLINE):
+            preview = bounded.expire()
+            self.assertEqual([item["report_id"] for item in preview["eligible"]], [temporary["report_id"]])
+            self.assertEqual(bounded.doctor()["expiry"], {"eligible": 1, "deferred": 0})
+            self.assertTrue(Path(temporary["snapshot_path"]).exists())
+            with self.assertRaisesRegex(ValueError, "capacity"):
+                bounded.publish(self.bundle, "Another")
+            self.assertEqual(bounded.expire(apply=True)["expired"], [temporary["report_id"]])
+            self.assertEqual(bounded.expire(apply=True)["expired"], [])
+            with self.assertRaisesRegex(ValueError, "future"):
+                bounded.publish(self.bundle, "Temporary", expires_at=DEADLINE)
+            self.assertEqual(bounded.publish(self.bundle, "Another")["publication"], "created")
+        self.assertEqual(durable_file.read_bytes(), before_bytes)
+        self.assertTrue(self.bundle.is_dir())
+        self.assertFalse(Path(temporary["snapshot_path"]).exists())
+        self.assertEqual(hosting.check_delivery(bounded, temporary)["state"], "unavailable")
+        with self.assertRaises(FileNotFoundError):
+            bounded.get(temporary["report_id"])
+
+    def test_expiry_resumes_persisted_intent_after_trash_cleanup_failure(self):
+        with patch.object(store_module, "timestamp", return_value=BEFORE):
+            temporary = self.publish(expires_at=DEADLINE)
+            manual = self.store.publish(self.bundle, "Manual", expires_at=DEADLINE)
+            self.store.delete(manual["report_id"])
+        with patch.object(store_module, "timestamp", return_value=DEADLINE):
+            with patch.object(self.store, "remove_trash", side_effect=OSError("injected cleanup interruption")):
+                result = self.store.expire(apply=True)
+            self.assertEqual(result["failures"][0]["report_id"], temporary["report_id"])
+            record = self.store.record(temporary["report_id"])
+            self.assertEqual(record["deletion_reason"], "expired")
+            quota = self.store.doctor()["capacity"]
+            self.assertEqual(quota["reports"]["used"], 1)
+            self.assertEqual(quota["bytes"]["used"], temporary["byte_count"])
+            self.assertEqual(quota["identities"]["used"], 2)
+        with patch.object(store_module, "timestamp", return_value=BEFORE):
+            self.assertEqual(self.store.expire(apply=True)["expired"], [temporary["report_id"]])
+        self.assertEqual(self.store.get(manual["report_id"])["state"], "deleted")
+        self.assertEqual(self.store.doctor()["capacity"]["identities"]["used"], 1)
+
+    def test_expiry_preserves_ambiguous_recovery_state(self):
+        with patch.object(store_module, "timestamp", return_value=BEFORE):
+            first = self.publish(expires_at=DEADLINE)
+            second = self.store.publish(self.bundle, "Other", expires_at=DEADLINE)
+        first_public = Path(first["snapshot_path"])
+        second_public = Path(second["snapshot_path"])
+        second_trash = self.store.root / "trash" / ("2" * 32)
+        shutil.rmtree(first_public)
+        shutil.copytree(second_public, second_trash)
+        with self.store.locked():
+            for report, state, trash_id in ((first, "deleting", "1" * 32), (second, "deleted", "2" * 32)):
+                record = self.store.record(report["report_id"])
+                record.update(state=state, trash_id=trash_id, deletion_reason="expired")
+                self.store.save(record)
+        outcome = self.store.expire(apply=True)
+        self.assertEqual(outcome["expired"], [])
+        self.assertEqual({failure["report_id"] for failure in outcome["failures"]},
+                         {first["report_id"], second["report_id"]})
+        self.assertEqual(self.store.record(first["report_id"])["state"], "deleting")
+        self.assertEqual(self.store.record(second["report_id"])["state"], "deleted")
+        self.assertTrue(second_public.is_dir())
+        self.assertTrue(second_trash.is_dir())
+
+    def test_expiry_defers_an_identity_while_another_copy_reserves_it(self):
+        with patch.object(store_module, "timestamp", return_value=BEFORE):
+            report = self.publish(expires_at=DEADLINE)
+        with self.store.locked():
+            stage = self.store.root / "staging" / ("1" * 32)
+            stage.mkdir()
+            (stage / "operation.json").write_bytes(canonical({
+                "schema": 1, "report_id": report["report_id"], "reserved_bytes": report["byte_count"],
+            }))
+        with patch.object(store_module, "timestamp", return_value=DEADLINE):
+            status = self.store.expire(apply=True)
+            self.assertEqual(status["deferred"], 1)
+            self.assertFalse(status["expired"])
+            self.assertEqual(self.store.doctor()["expiry"], {"eligible": 0, "deferred": 1})
+        self.assertTrue(Path(report["snapshot_path"]).is_dir())
+
+    def test_cutoff_during_copy_discards_the_unpublished_reservation(self):
+        read_file = store_module.read_file
+        with patch.object(store_module, "timestamp", return_value=BEFORE) as clock:
+            def crossing_cutoff(path, maximum, destination=None):
+                if destination is not None:
+                    clock.return_value = DEADLINE
+                return read_file(path, maximum, destination)
+            with patch.object(store_module, "read_file", side_effect=crossing_cutoff):
+                with self.assertRaisesRegex(ValueError, "future"):
+                    self.publish(expires_at=DEADLINE)
+        self.assertEqual(self.store.list()["total"], 0)
+        self.assertEqual(self.store.doctor()["staging"], [])
+
+    def test_metadata_limit_accounts_for_other_active_identity_reservations(self):
+        self.publish()
+        started = Event(); resume = Event(); read_file = store_module.read_file
+        with patch.object(store_module, "MAX_IDENTITIES", 2):
+            def delayed_copy(path, maximum, destination=None):
+                if destination is not None:
+                    started.set()
+                    if not resume.wait(5):
+                        raise AssertionError("fixture publisher failed to release its pause")
+                return read_file(path, maximum, destination)
+            with patch.object(store_module, "read_file", side_effect=delayed_copy), ThreadPoolExecutor(1) as pool:
+                pending = pool.submit(self.store.publish, self.bundle, "Pending identity")
+                try:
+                    self.assertTrue(started.wait(5))
+                    capacity = self.store.doctor()["capacity"]
+                    self.assertEqual(capacity["identities"], {"used": 1, "reserved": 1, "limit": 2, "remaining": 0})
+                    with self.assertRaisesRegex(ValueError, "history is full"):
+                        self.store.publish(self.bundle, "Different pending identity")
+                finally:
+                    resume.set()
+                self.assertEqual(pending.result(5)["publication"], "created")
+        self.assertEqual(self.store.list()["total"], 2)
+
+    def test_reader_locks_before_inspecting_first_publication_marker(self):
+        writing_marker = Event(); reader_opening = Event(); resume = Event()
+        original_atomic, original_open = store_module.atomic_bytes, os.open
+
+        def delayed_marker(path, data):
+            if path.name == "store.json":
+                partial = path.parent / ".write-fixture"
+                partial.touch()
+                try:
+                    writing_marker.set()
+                    if not resume.wait(5):
+                        raise AssertionError("fixture reader did not reach the store lock")
+                finally:
+                    partial.unlink()
+            return original_atomic(path, data)
+
+        def observed_open(path, flags, *args, **kwargs):
+            if str(path).endswith("publish.lock") and flags & os.O_ACCMODE == os.O_RDONLY:
+                reader_opening.set()
+            return original_open(path, flags, *args, **kwargs)
+
+        with (patch.object(store_module, "atomic_bytes", side_effect=delayed_marker),
+              patch.object(os, "open", side_effect=observed_open), ThreadPoolExecutor(2) as pool):
+            writer = pool.submit(self.publish)
+            try:
+                self.assertTrue(writing_marker.wait(5))
+                reader = pool.submit(self.store.list)
+                self.assertTrue(reader_opening.wait(5))
+            finally:
+                resume.set()
+            self.assertEqual(writer.result(5)["publication"], "created")
+            self.assertIn(reader.result(5)["total"], (0, 1))
 
     def test_smaller_new_limits_do_not_make_old_reports_unreadable(self):
         report = self.publish()

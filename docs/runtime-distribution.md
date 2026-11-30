@@ -16,8 +16,8 @@ need field evidence.
 
 ## One Codex Plus release
 
-[v0.1.0-preview.30](https://github.com/byebyebryan/codex-plus/releases/tag/v0.1.0-preview.30)
-updates worker attribution and [routing diagnostics](routing-diagnostics.md).
+[v0.1.0-preview.32](https://github.com/byebyebryan/codex-plus/releases/tag/v0.1.0-preview.32)
+adds [report quotas and temporary retention](html-report-usage.md#check-capacity-and-expire-temporary-reports).
 Workers, monitoring and reporting share one version, source commit, tag and
 release. You can install each archive separately. Each component keeps its
 own configuration, data and processes.
@@ -26,9 +26,9 @@ The single release contains three archives, `release.json` and `SHA256SUMS`:
 
 | Component | Archive |
 | --- | --- |
-| Workers | `codex-plus-workers-0.1.0-preview.30.tar.gz` |
-| Monitoring | `codex-plus-runtime-0.1.0-preview.30.tar.gz` |
-| Reporting | `codex-plus-report-0.1.0-preview.30.tar.gz` |
+| Workers | `codex-plus-workers-0.1.0-preview.32.tar.gz` |
+| Monitoring | `codex-plus-runtime-0.1.0-preview.32.tar.gz` |
+| Reporting | `codex-plus-report-0.1.0-preview.32.tar.gz` |
 
 `codex_plus/__init__.py` owns the source and built-artifact version. Both MCP
 adapters, report plugin manifests and all component manifests use it. The worker archive retains

@@ -113,8 +113,11 @@ def render(records, enabled=True):
                 date = escape(record["created_at"], quote=True)
                 display_date = escape(publication_label(record["created_at"]))
                 searchable = escape(record["title"] + " " + label, quote=True)
+                expiry = record.get("expires_at")
+                temporary = (f'<time datetime="{escape(expiry, quote=True)}">'
+                             f'Temporary through {escape(publication_label(expiry))}</time>' if expiry else "")
                 rows.append(f'<li data-search="{searchable}"><a href="{href}">{title}</a>'
-                            f'<time datetime="{date}">Published {display_date}</time></li>')
+                            f'<time datetime="{date}">Published {display_date}</time>{temporary}</li>')
             count = str(len(rows)) + (" report" if len(rows) == 1 else " reports")
             sections.append(f'<section class="project-group" data-project="{escape(key, quote=True)}" '
                             f'aria-labelledby="project-{number}"><header><h2 id="project-{number}">'

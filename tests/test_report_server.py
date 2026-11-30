@@ -64,6 +64,29 @@ class ServerTests(unittest.TestCase):
             value = json.load(response)
             self.assertEqual(value['component'], 'codex-report-server'); self.assertNotIn('data_root', value)
 
+    def test_http_expiry_removes_temporary_link_and_preserves_durable_bytes(self):
+        source = self.root / "report.html"
+        original = b"<h1>Fixture report</h1>"
+        source.write_bytes(original)
+        deadline = "2030-01-02T00:00:00.000000+00:00"
+        with patch("codex_plus.reports.store.timestamp", return_value="2030-01-01T00:00:00.000000+00:00"):
+            durable = self.store.publish(source, "Result")
+            temporary = self.store.publish(source, "Result", expires_at=deadline)
+        base = self.web() + "/reports/"
+        paths = [base + report["report_id"] + "/report.html" for report in (durable, temporary)]
+        for url in paths:
+            with self.opener.open(url, timeout=3) as response:
+                self.assertEqual(response.read(), original)
+        with patch("codex_plus.reports.store.timestamp", return_value=deadline):
+            self.assertEqual(self.store.expire(apply=True)["expired"], [temporary["report_id"]])
+        with self.opener.open(paths[0], timeout=3) as response:
+            self.assertEqual(response.read(), original)
+        with self.assertRaises(HTTPError) as failure:
+            self.opener.open(paths[1], timeout=3)
+        self.assertEqual(failure.exception.code, 404)
+        failure.exception.close()
+        self.assertEqual(source.read_bytes(), original)
+
     def test_http_refuses_private_paths_traversal_listing_and_symlinks(self):
         report = self.publish(); url = self.web()
         private = self.root / 'private.txt'; private.write_text('private sentinel')

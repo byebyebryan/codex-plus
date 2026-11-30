@@ -28,6 +28,45 @@ snapshot bytes separately from opening the link in the receiving browser.
 Keep ordinary-work observations tied to the policy actually loaded and treat
 missing exposure or receipt evidence as unknown.
 
+## Temporary report retention and capacity
+
+The store continues to account for quota before reserving a publish. `doctor`
+uses the same inventory and staged reservations to show count, bytes and
+metadata identity headroom. Each dimension warns independently. Reserve a
+new metadata identity during admission so concurrent copies cannot exceed the
+inventory read bound.
+
+An explicit future `expires_at` is normalized to UTC and included only in a
+temporary snapshot's canonical identity. Existing identities and default
+publication keep their original format. An older publisher computes the same
+durable ID and can read both shapes. Reuse with the same deadline is safe, and
+publication rechecks the deadline after copying. A normal publication does
+not run cleanup, including when a quota rejects it.
+
+The owner can preview an expiry batch or apply it with the CLI. Apply selects
+eligible records under the publication lock and uses the existing deletion
+and trash protocol. An interrupted expiry resumes from its recorded intent.
+Remove that intent only after the owned public and trash directories are clear
+and synced. Keep manual deletion records. Shared locks make inventory reads
+consistent while expiry removes metadata. Report delivery retains its receipt
+if cleanup completes before the HTTP check.
+
+Release the feature with the current report delivery guidance and test an
+upgrade and rollback using the previous report component. Verify the exact
+installed CLI, a fresh four-tool MCP session and an expiry run in an isolated
+store. Use upgraded publishers for consistent deadline labels and concurrent
+identity accounting across writers. Roll out the publisher before installing
+the optional user timer. Check the preview against the intended store and
+enable the timer separately for that store. Stop the timer before selecting
+an older component. A package
+rollback preserves surviving snapshots. Restore any already removed payload
+from its original export or a backup if needed.
+
+This retention policy takes effect when someone publishes with a deadline.
+A store full of durable reports still needs an operator to select reports for
+deletion before publication can resume. The sweep cannot reclaim durable
+slots. [Operator procedure](html-report-usage.md#check-capacity-and-expire-temporary-reports)
+
 ## Scope and finish line
 
 Deliver a report publisher usable from ordinary agent sessions on Starship, Snap
@@ -54,7 +93,7 @@ Do not activate the existing watch preview to make report publishing work.
 | Storage | XDG user data, default `~/.local/share/codex-plus/reports` |
 | Revision links | Immutable, provisionally; changed output receives a new link |
 | Repeated publish | Identical bundle and public metadata reuse the same snapshot |
-| Retention | Explicit deletion; no automatic TTL, pruning or eviction |
+| Retention | Explicit deletion in the initial release. The later [temporary retention policy](#temporary-report-retention-and-capacity) adds an owner-scheduled exception. |
 | Required agent integration | Provider-neutral `html-report` skill and CLI |
 | Optional integration | Report-only local stdio MCP and plugin packaging |
 

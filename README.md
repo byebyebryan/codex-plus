@@ -32,8 +32,8 @@ components you need in the [setup guide](docs/getting-started.md).
 
 ## Current status
 
-**v0.1.0-preview.30** includes seven worker workflows and four current roles.
-The preview is ready for daily-use trials.
+**v0.1.0-preview.32** includes seven worker workflows and four current roles.
+It also adds report quota warnings and [optional temporary retention](docs/html-report-usage.md#check-capacity-and-expire-temporary-reports).
 
 Preview.30 keeps a continuing goal in its original routing study when the primary
 changes, recovers usage after failed turns, and checks native execution evidence

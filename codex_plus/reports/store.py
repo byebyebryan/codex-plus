@@ -21,6 +21,8 @@ from .config import Config, absolute_path
 
 CHUNK = 128 * 1024
 MAX_RECORD = 2 * 1024 * 1024
+MAX_IDENTITIES = 10000
+MAX_EXPIRY_BATCH = 200
 OWNER = {"schema": 1, "component": "codex-plus-report"}
 
 
@@ -30,6 +32,27 @@ def canonical(value):
 
 def timestamp():
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
+def expiry_deadline(value):
+    if not isinstance(value, str) or not 1 <= len(value) <= 64:
+        raise ValueError("expires_at must be a timestamp with an explicit timezone offset")
+    try:
+        instant = datetime.fromisoformat(value)
+        if instant.utcoffset() is not None:
+            return instant.astimezone(timezone.utc).isoformat(timespec="microseconds")
+    except (ValueError, OverflowError):
+        pass
+    raise ValueError("expires_at must be a timestamp with an explicit timezone offset")
+
+
+def require_future(deadline):
+    if deadline is not None and deadline <= timestamp():
+        raise ValueError("expires_at must be in the future")
+
+
+def quota(used, reserved, limit):
+    return {"used": used, "reserved": reserved, "limit": limit, "remaining": max(0, limit - used - reserved)}
 
 
 def process_birth(pid):
@@ -202,13 +225,32 @@ class Store:
         return True
 
     @contextmanager
-    def locked(self):
-        owned_directory(self.root, create=True)
-        fd = os.open(self.root / "publish.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    def locked(self, *, read_only=False, create=True):
+        initialize = create and not read_only
+        if initialize:
+            owned_directory(self.root, create=True)
+        else:
+            no_links(self.root)
+        access = os.O_RDONLY if read_only else os.O_RDWR
+        flags = access | os.O_NOFOLLOW | os.O_NONBLOCK | (os.O_CREAT if initialize else 0)
+        lock = self.root / "publish.lock"
+        try:
+            fd = os.open(lock, flags, 0o600)
+        except FileNotFoundError:
+            if initialize:
+                raise
+            if not self.root.exists() or not any(self.root.iterdir()):
+                yield False
+                return
+            # A first publisher may have added the lock since the first open.
+            fd = os.open(lock, flags)
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(fd).st_uid != os.getuid():
                 raise ValueError("unsafe report lock file")
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            fcntl.flock(fd, fcntl.LOCK_SH if read_only else fcntl.LOCK_EX)
+            if not initialize:
+                yield self.initialized()
+                return
             marker = self.root / "store.json"
             if not marker.exists():
                 if any(p.name != "publish.lock" for p in self.root.iterdir()):
@@ -220,7 +262,7 @@ class Store:
                 owned_directory(self.root / name, create=True)
             if not (self.root / "public/index.html").exists():
                 atomic_bytes(self.root / "public/index.html", catalog.render([], False))
-            yield
+            yield True
         finally:
             fcntl.flock(fd, fcntl.LOCK_UN); os.close(fd)
 
@@ -251,6 +293,11 @@ class Store:
                 raise ValueError("invalid report file description")
         if snapshot["entrypoint"] not in snapshot["files"]:
             raise ValueError("report metadata lacks its entrypoint")
+        if "expires_at" in snapshot and expiry_deadline(snapshot["expires_at"]) != snapshot["expires_at"]:
+            raise ValueError("report expiry must use its canonical UTC timestamp")
+        if record.get("deletion_reason") == "expired" and (
+                "expires_at" not in snapshot or record["state"] not in ("deleting", "deleted")):
+            raise ValueError("invalid automatic report expiry state")
         return record
 
     def records(self):
@@ -266,7 +313,7 @@ class Store:
             if path.suffix != ".json":
                 raise ValueError("unknown report metadata member")
             result.append(self.record(path.stem))
-            if len(result) > 10000:
+            if len(result) > MAX_IDENTITIES:
                 raise ValueError("report metadata inventory exceeds read bound")
         return result
 
@@ -302,8 +349,11 @@ class Store:
     @staticmethod
     def flatten(record):
         snap = record["snapshot"]
-        return {"report_id": record["report_id"], "title": snap["title"], "project": snap["project"],
+        item = {"report_id": record["report_id"], "title": snap["title"], "project": snap["project"],
                 "entrypoint": snap["entrypoint"], "created_at": record["created_at"], "state": record["state"]}
+        if "expires_at" in snap:
+            item["expires_at"] = snap["expires_at"]
+        return item
 
     def receipt(self, record, publication=None, catalog_state=None):
         result = self.flatten(record)
@@ -321,10 +371,21 @@ class Store:
                       if catalog_url else None)
         return result
 
-    def capacity(self, total, report_id):
-        inventory = self.records()
-        if len(inventory) >= 10000 and report_id not in {r["report_id"] for r in inventory}:
-            raise ValueError("report metadata history is full; no new identity was stored")
+    def reservations(self):
+        reservations = []
+        staging = self.root / "staging"
+        if not staging.exists():
+            return reservations
+        for path in staging.iterdir():
+            operation = read_json(path / "operation.json")
+            if (not isinstance(operation, dict) or operation.get("schema") != 1
+                    or type(operation.get("reserved_bytes")) is not int
+                    or operation["reserved_bytes"] < 0):
+                raise ValueError("unknown staging operation; inspect doctor/repair")
+            reservations.append((identity(operation.get("report_id")), operation["reserved_bytes"]))
+        return reservations
+
+    def capacity_status(self, inventory, reservations):
         records = []
         for record in inventory:
             if record['state'] == 'deleted':
@@ -334,16 +395,28 @@ class Store:
                     continue
             records.append(record)
         used = sum(sum(f["bytes"] for f in r["snapshot"]["files"].values()) for r in records)
-        reserved = 0; operations = 0
-        for path in (self.root / "staging").iterdir():
-            operation = read_json(path / "operation.json")
-            if operation.get("schema") != 1 or type(operation.get("reserved_bytes")) is not int:
-                raise ValueError("unknown staging operation; inspect doctor/repair")
-            reserved += operation["reserved_bytes"]; operations += 1
-        if used + reserved + total > self.config.max_store_bytes or len(records) + operations + 1 > self.config.max_store_reports:
+        known = {record["report_id"] for record in inventory}
+        staged = {report_id for report_id, _ in reservations}
+        limits = {
+            "reports": quota(len(records), len(reservations), self.config.max_store_reports),
+            "bytes": quota(used, sum(size for _, size in reservations), self.config.max_store_bytes),
+            "identities": quota(len(inventory), len(staged - known), MAX_IDENTITIES),
+        }
+        warnings = [dimension for dimension, usage in limits.items()
+                    if (usage["used"] + usage["reserved"]) * 5 >= usage["limit"] * 4]
+        return {"state": "known", **limits, "warnings": warnings}, known | staged
+
+    def capacity(self, total, report_id):
+        status, identities = self.capacity_status(self.records(), self.reservations())
+        if not status["identities"]["remaining"] and report_id not in identities:
+            raise ValueError("report metadata history is full; no new identity was stored")
+        byte_quota = status["bytes"]
+        if not status["reports"]["remaining"] or byte_quota["used"] + byte_quota["reserved"] + total > byte_quota["limit"]:
             raise ValueError("report store capacity exceeded; explicitly remove reports or change configured limits")
 
     def check_republication(self, record):
+        if record.get("deletion_reason") == "expired":
+            raise ValueError("temporary report expired; publish with a new future deadline")
         if record['state'] == 'deleting':
             raise ValueError("this report has an interrupted deletion; inspect repair")
         if record['state'] == 'deleted':
@@ -360,13 +433,17 @@ class Store:
             shutil.rmtree(trash)
             sync_directory(trash.parent)
 
-    def publish(self, source, title, *, entrypoint=None, project=None):
+    def publish(self, source, title, *, entrypoint=None, project=None, expires_at=None):
+        deadline = expiry_deadline(expires_at) if expires_at is not None else None
+        require_future(deadline)
         source = absolute_path(source)
         if source == self.root or source.is_relative_to(self.root) or self.root.is_relative_to(source):
             raise ValueError("the report store itself cannot be a publication source")
         source, entrypoint, items, description, total = describe_source(source, entrypoint, self.config)
         snapshot = {"schema": 1, "entrypoint": entrypoint, "title": text(title, 256),
                     "project": text(project, 128, optional=True), "files": description}
+        if deadline is not None:
+            snapshot["expires_at"] = deadline
         # Leave room for provenance, URL and deletion state. Never write a
         # snapshot that subsequent bounded reads cannot inspect or recover.
         if len(canonical(snapshot)) > MAX_RECORD - 16384:
@@ -374,6 +451,7 @@ class Store:
         report_id = hashlib.sha256(canonical(snapshot)).hexdigest()
         operation_id = uuid.uuid4().hex; stage = self.root / "staging" / operation_id
         with self.locked():
+            require_future(deadline)
             path = self.root / "metadata" / (report_id + ".json")
             if path.exists():
                 existing = self.record(report_id)
@@ -402,6 +480,7 @@ class Store:
             if source.is_dir() and [name for name, _ in files_under(source, self.config.max_bundle_files)] != list(description):
                 raise ValueError("source file inventory changed during publication")
             with self.locked():
+                require_future(deadline)
                 target = self.root / "public" / report_id
                 path = self.root / "metadata" / (report_id + ".json")
                 if path.exists():
@@ -427,14 +506,19 @@ class Store:
                     shutil.rmtree(stage)
 
     def get(self, report_id):
-        if not self.initialized():
-            raise ValueError("report store has no published reports")
-        return self.receipt(self.record(identity(report_id)))
+        with self.locked(read_only=True) as exists:
+            if not exists:
+                raise ValueError("report store has no published reports")
+            return self.receipt(self.record(identity(report_id)))
 
     def list(self, *, limit=50, cursor=None, project=None):
         if type(limit) is not int or not 1 <= limit <= 200:
             raise ValueError("list limit must be between 1 and 200")
-        records = sorted((self.flatten(r) for r in self.records() if r["state"] == "published"
+        with self.locked(read_only=True) as exists:
+            return self._list(self.records() if exists else [], limit, cursor, project)
+
+    def _list(self, inventory, limit, cursor, project):
+        records = sorted((r for r in inventory if r["state"] == "published"
                           and (project is None or r["snapshot"]["project"] == project)),
                          key=lambda r: (r["created_at"], r["report_id"]), reverse=True)
         offset = 0
@@ -444,41 +528,109 @@ class Store:
             if not matches:
                 raise ValueError("inventory cursor is no longer present; restart listing")
             offset = matches[0] + 1
-        rows = records[offset:offset + limit]
-        for row in rows:
-            receipt = self.receipt(self.record(row["report_id"]))
+        rows = []
+        for record in records[offset:offset + limit]:
+            row = self.flatten(record)
+            receipt = self.receipt(record)
             row.update({key: receipt[key] for key in ("url", "catalog_url", "project_url")})
+            rows.append(row)
         return {"reports": rows, "next_cursor": rows[-1]["report_id"] if rows and offset + limit < len(records) else None,
                 "total": len(records)}
 
     def delete(self, report_id):
         identity(report_id)
-        if not self.initialized():
-            raise ValueError("report store is absent")
-        with self.locked():
-            record = self.record(report_id)
-            if record["state"] == "deleted":
-                self.remove_trash(record)
-                return {"report_id": report_id, "state": "deleted", "catalog": self.catalog_result()}
-            if record["state"] not in ("published", "deleting"):
-                raise ValueError("uncommitted report needs explicit repair before deletion")
-            if record["state"] == "published":
-                self.verify(record)
-                record.update(state="deleting", trash_id=uuid.uuid4().hex); self.save(record)
-            trash = self.root / "trash" / record["trash_id"]
-            public = self.root / "public" / report_id
-            if public.exists():
-                if trash.exists():
-                    raise ValueError("ambiguous public/trash deletion state")
-                public.rename(trash); sync_directory(public.parent)
-            record.update(state="deleted", deleted_at=timestamp()); self.save(record)
-            self.remove_trash(record)
+        with self.locked(create=False) as exists:
+            if not exists:
+                raise ValueError("report store is absent")
+            self._delete_locked(self.record(report_id))
             return {"report_id": report_id, "state": "deleted", "catalog": self.catalog_result()}
 
+    def _delete_locked(self, record, *, expired=False):
+        public = self.root / "public" / record["report_id"]
+        automatic = expired or record.get("deletion_reason") == "expired"
+        if record["state"] == "deleted":
+            if automatic:
+                no_links(public)
+                if public.exists():
+                    raise ValueError("completed automatic expiry still has a public snapshot")
+            self.remove_trash(record)
+            return
+        if record["state"] not in ("published", "deleting"):
+            raise ValueError("uncommitted report needs explicit repair before deletion")
+        if record["state"] == "published":
+            self.verify(record)
+            record.update(state="deleting", trash_id=uuid.uuid4().hex)
+            if expired:
+                record["deletion_reason"] = "expired"
+            self.save(record)
+        trash = self.root / "trash" / record["trash_id"]
+        no_links(public); no_links(trash)
+        public_exists, trash_exists = public.exists(), trash.exists()
+        if (public_exists and trash_exists) or (automatic and not public_exists and not trash_exists):
+            raise ValueError("ambiguous public/trash deletion state")
+        if public_exists:
+            public.rename(trash)
+        sync_directory(public.parent); sync_directory(trash.parent)
+        record.update(state="deleted", deleted_at=timestamp()); self.save(record)
+        self.remove_trash(record)
+
+    def _reap_expired(self, record):
+        report_id = record["report_id"]
+        public = self.root / "public" / report_id
+        trash = self.root / "trash" / record["trash_id"]
+        if (record.get("deletion_reason") != "expired" or record["state"] != "deleted"
+                or public.exists() or trash.exists()):
+            raise ValueError("automatic expiry has unfinished public or trash state")
+        no_links(public); no_links(trash)
+        sync_directory(public.parent); sync_directory(trash.parent)
+        path = self.root / "metadata" / (report_id + ".json")
+        path.unlink(); sync_directory(path.parent)
+
+    @staticmethod
+    def _expired_records(inventory, now):
+        return sorted((record for record in inventory if record.get("deletion_reason") == "expired"
+                       or (record["state"] == "published" and "expires_at" in record["snapshot"]
+                           and record["snapshot"]["expires_at"] <= now)),
+                      key=lambda record: (record["snapshot"]["expires_at"], record["report_id"]))
+
+    def expire(self, *, apply=False, limit=100):
+        if type(apply) is not bool:
+            raise ValueError("expiry apply must be boolean")
+        if type(limit) is not int or not 1 <= limit <= MAX_EXPIRY_BATCH:
+            raise ValueError(f"expiry limit must be between 1 and {MAX_EXPIRY_BATCH}")
+        result = {"applied": apply, "eligible_count": 0, "deferred": 0, "eligible": [], "expired": [], "failures": []}
+        with self.locked(read_only=not apply, create=False) as exists:
+            if not exists:
+                return result
+            due = self._expired_records(self.records(), timestamp())
+            reserved = {report_id for report_id, _ in self.reservations()}
+            eligible = [record for record in due if record["report_id"] not in reserved]
+            selected = eligible[:limit]
+            result.update(eligible_count=len(eligible), deferred=len(due) - len(eligible),
+                          eligible=[self.flatten(record) for record in selected])
+            if apply:
+                for record in selected:
+                    report_id = record["report_id"]
+                    try:
+                        self._delete_locked(record, expired=True)
+                        self._reap_expired(record)
+                    except (OSError, ValueError) as error:
+                        result["failures"].append({"report_id": report_id, "detail": str(error)[:1024]})
+                    else:
+                        result["expired"].append(report_id)
+                result["catalog"] = self.catalog_result()
+            return result
+
     def doctor(self):
-        if not self.initialized():
+        with self.locked(read_only=True) as exists:
+            return self._doctor(exists)
+
+    def _doctor(self, exists):
+        if not exists:
+            status, _ = self.capacity_status([], [])
             return {"store": "absent", "data_root": str(self.root), "base_url": self.config.base_url,
-                    "delivery": "unconfigured" if self.config.base_url is None else "unchecked", "gaps": []}
+                    "delivery": "unconfigured" if self.config.base_url is None else "unchecked", "gaps": [],
+                    "capacity": status, "expiry": {"eligible": 0, "deferred": 0}}
         records = self.records(); known = {r["report_id"] for r in records}
         gaps = [{"report_id": r["report_id"], "state": r["state"]} for r in records if r["state"] in ("prepared", "deleting")]
         gaps += [{"report_id": r["report_id"], "state": "missing_snapshot"} for r in records
@@ -492,9 +644,20 @@ class Store:
         index = self.root / "public/index.html"
         no_links(index)
         actual_index = index.read_bytes() if index.exists() and index.stat().st_size <= MAX_RECORD else None
+        try:
+            reservations = self.reservations()
+            status, _ = self.capacity_status(records, reservations)
+            reserved = {report_id for report_id, _ in reservations}
+            due = self._expired_records(records, timestamp())
+            deferred = sum(record["report_id"] in reserved for record in due)
+            expiry = {"eligible": len(due) - deferred, "deferred": deferred}
+        except (OSError, ValueError) as error:
+            status = {"state": "unavailable", "detail": str(error)[:1024]}
+            expiry = {"state": "unavailable"}
         return {"store": "initialized", "data_root": str(self.root), "base_url": self.config.base_url,
                 "published": sum(r["state"] == "published" for r in records), "gaps": gaps,
                 "staging": stages, "trash": [p.name for p in (self.root / "trash").iterdir()] if (self.root / "trash").exists() else [],
+                "capacity": status, "expiry": expiry,
                 "catalog": "current" if actual_index == expected_index else "stale"}
 
     def repair(self, *, apply=False):
@@ -534,14 +697,13 @@ class Store:
                     sync_directory(self.root / "metadata")
                     repaired.append("unpublished:" + record["report_id"])
             for record in self.records():
-                if record["state"] == "deleted":
+                if record["state"] == "deleting":
+                    self._delete_locked(record)
+                    repaired.append(record["report_id"])
+                elif record["state"] == "deleted":
                     trash = self.root / "trash" / record["trash_id"]
                     if trash.exists() or trash.is_symlink():
-                        self.remove_trash(record)
+                        self._delete_locked(record)
                         repaired.append("trash:" + record["trash_id"])
             catalog_state = self.catalog_result()
-        # Deletion retries take their own lock and preserve exact selected identity.
-        for record in self.records():
-            if record["state"] == "deleting":
-                self.delete(record["report_id"]); repaired.append(record["report_id"])
         return {"applied": True, "repaired": repaired, "catalog": catalog_state, "remaining": self.doctor()}

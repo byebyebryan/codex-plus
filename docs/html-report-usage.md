@@ -51,9 +51,10 @@ publisher rejects symlinks, escaping paths and special files.
 
 Publishing the same files, entrypoint, title and project reuses the snapshot.
 Changing any of them creates a new immutable link. The conventional store is `~/.local/share/codex-plus/reports`.
-Moving or deleting your export leaves the stored copy accessible. Reports stay
-until you select them for deletion. When capacity is exhausted, the publisher
-refuses new reports.
+Moving or deleting your export leaves the stored copy accessible. Ordinary
+reports stay until you select them for deletion. When capacity is exhausted,
+the publisher refuses new snapshots. An identical publication can still reuse
+its existing URL.
 
 ### Read the receipt
 
@@ -111,6 +112,76 @@ codex-plus-report catalog-rebuild
 - **Delete** selects one report. If physical trash removal is interrupted, retry that deletion or apply repair. Remaining trash reserves capacity, and the store refuses republication of that identity until cleanup finishes, including during another copy.
 - **Repair** previews the changes. Applying it finishes verified prepared publications, retries exact interrupted deletions and clears positively identified abandoned staging. It releases an unpublished prepared record once both the public snapshot and active publisher are absent. Active copies, unknown directories, source files and other reports are preserved.
 - **Rebuild the catalog** to restore the index from stored reports after an indexing failure.
+
+### Check capacity and expire temporary reports
+
+`codex-plus-report doctor` shows used, reserved, limit and remaining values
+for stored reports, payload bytes and metadata identities. It warns when any
+of these reaches 80 percent, including reservations. An outstanding copy
+reserves capacity, and unfinished trash still counts as used. The metadata
+identity limit also counts manual deletion history. The expiry section shows
+how many reports are eligible and how many are deferred by reserved copies.
+
+Choose a deadline only for a report whose readers can use a temporary link.
+Pass an absolute date and time with a timezone offset, or supply `expires_at`
+when calling `report_publish` through MCP. The receipt and catalog display its
+UTC deadline. The deadline is when cleanup becomes eligible. The file can
+remain readable until cleanup runs, so use audience controls for confidential
+material.
+
+```sh
+codex-plus-report publish --source /absolute/reading-list-preview --title "Weekly preview" --expires-at 2030-01-08T12:00:00Z --check-delivery
+codex-plus-report --json expire
+codex-plus-report --json expire --apply
+```
+
+Repeating the same temporary publication with the same deadline reuses its
+link. A different deadline gives it a new link. Publishing the same export
+without a deadline gives it the ordinary durable link. The earlier temporary
+link keeps its original deadline.
+
+`expire` previews a batch without writing. `expire --apply` rechecks deadlines
+under the publication lock, removes eligible temporary snapshots and refreshes
+the catalog. It reports failures for retry. Each batch selects up to 100
+reports by default. `--limit` accepts 1 through 200. Completed automatic
+expiry releases the payload and identity reservation. Its old URL returns
+404. The source export and ordinary snapshots remain available. A failed
+partial cleanup can be retried, and outstanding reservations can be inspected
+with `doctor` and `repair`.
+
+For automatic cleanup, the store owner can schedule `expire --apply`. For
+example, install these user units for the selected publisher and config, then
+enable the timer. The service runs in batches and uses the host's UTC clock to
+compare deadlines.
+
+`codex-plus-report-expiry.service`
+
+```ini
+[Unit]
+Description=Expire temporary Codex Plus reports
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/codex-plus-report --config %h/.config/codex-plus/report.toml --json expire --apply
+```
+
+`codex-plus-report-expiry.timer`
+
+```ini
+[Unit]
+Description=Check for expired temporary Codex Plus reports
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+Confirm the selected executable supports `expire`, preview the configured
+store, then enable the user timer through the host's managed configuration.
+Disable the timer before rolling back to a publisher without `expire`.
 
 ## Configuration and hosting
 
