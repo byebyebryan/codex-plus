@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from dataclasses import replace
 from http.client import HTTPConnection
+from http.server import HTTPServer
 import io
 import json
 import os
@@ -38,8 +39,10 @@ class ServerTests(unittest.TestCase):
         self.opener = build_opener(ProxyHandler({}))
         self.store = Store(self.options)
 
-    def web(self, options=None):
+    def web(self, options=None, *, serialized=False):
         web = server.make_server(options or self.options)
+        if serialized:
+            web.process_request = HTTPServer.process_request.__get__(web)
         Thread(target=web.serve_forever, daemon=True).start()
         self.addCleanup(web.server_close); self.addCleanup(web.shutdown)
         return f'http://127.0.0.1:{self.port}'
@@ -89,7 +92,7 @@ class ServerTests(unittest.TestCase):
         unicode_entry = publish('unicode-entry', {'index.html': '<h1>Other</h1>',
                                                    'résumé.html': '<h1>Unicode entry</h1>'},
                                 'résumé.html')
-        base = self.web(options) + '/reports/'
+        base = self.web(options, serialized=True) + '/reports/'
 
         class NoRedirect(HTTPRedirectHandler):
             def redirect_request(self, request, fp, code, message, headers, new_url):
@@ -141,6 +144,10 @@ class ServerTests(unittest.TestCase):
                                           headers={'User-Agent': 'Codex-plus-report/1'}), timeout=3) as response:
                 self.assertEqual(response.status, 200); response.read()
 
+            # Health acts as a barrier after the preceding request. A response
+            # with Content-Length can arrive before its post-send view is recorded.
+            with self.opener.open(base + '_server-health', timeout=3) as response:
+                self.assertEqual(response.status, 200); response.read()
             self.assertEqual(
                 [(args[1], args[2]) for args, _ in record_view.call_args_list],
                 [(root_entry['report_id'], root_entry['created_at']),
@@ -164,9 +171,8 @@ class ServerTests(unittest.TestCase):
             cached = connection.getresponse()
             self.assertEqual(cached.status, 304); self.assertEqual(cached.read(), b'')
 
-            deadline = time.monotonic() + 1
-            while record_view.call_count < 10 and time.monotonic() < deadline:
-                time.sleep(0.01)
+            with self.opener.open(base + '_server-health', timeout=3) as response:
+                self.assertEqual(response.status, 200); response.read()
             self.assertEqual(record_view.call_count, 10)
 
             record_view.side_effect = OSError('simulated view-recording failure')
@@ -175,6 +181,9 @@ class ServerTests(unittest.TestCase):
             with patch.object(Store, 'record', side_effect=ValueError('simulated metadata read failure')):
                 with self.opener.open(base + root_entry['report_id'] + '/', timeout=3) as response:
                     self.assertEqual(response.status, 200); self.assertIn(b'Root', response.read())
+            with self.opener.open(base + '_server-health', timeout=3) as response:
+                self.assertEqual(response.status, 200); response.read()
+            self.assertEqual(record_view.call_count, 11)
 
     def test_http_expiry_removes_temporary_link_and_preserves_durable_bytes(self):
         source = self.root / "report.html"
