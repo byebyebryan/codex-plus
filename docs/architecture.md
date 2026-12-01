@@ -56,7 +56,7 @@ An observation supplies data, not permission to repair a workload or start a tas
 | Worker bundle | Seven workflow skills and four roles (`luna-max`, `sol-xhigh`, `astra-xhigh`, `terra-6-1-xhigh`) | Routes assignments to workers. The primary reviews their work and makes the final decisions. |
 | Development source | Tests, validators, guides and research reports | Records what was implemented and checked. Installed archives have their own manifests. |
 
-Codex Plus `v0.1.0-preview.33` unifies workers, monitoring and reporting under one
+Codex Plus `v0.1.0-preview.34` unifies workers, monitoring and reporting under one
 version, source commit and release. Optional archives retain each component's
 dependencies and configuration. Managed source selects preview.30 artifacts
 from `33de05c`. Snap and Starship verified the rollout. Carbon's deployment

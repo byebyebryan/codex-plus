@@ -75,9 +75,11 @@ class ReportPackageTests(unittest.TestCase):
         self.assertEqual(package.verify_install(installed)['version'], '0.1.0-preview.8')
 
     def test_released_unified_previews_remain_verifiable(self):
+        source_content = self.content
         for number in range(9, int(package.VERSION.rsplit('.', 1)[1])):
             version = '0.1.0-preview.' + str(number)
-            self.content = {name: value for name, value in self.content.items() if name in package.PREVIEW_32_FILES}
+            inventory = package.PREVIEW_32_FILES if number <= 32 else package.FILES
+            self.content = {name: source_content[name] for name in inventory}
             self.content['codex_plus/__init__.py'] = ('VERSION = ' + repr(version) + '\n').encode()
             self.content.update(package.plugins(version))
             revision = str(number % 10) * 40
@@ -99,8 +101,8 @@ class ReportPackageTests(unittest.TestCase):
 
     def test_selected_release_is_verified_and_old_path_survives_selection(self):
         prefix = self.root / "installed"
-        previous_version = "0.1.0-preview.32"
-        previous_content = {name: self.content[name] for name in package.PREVIEW_32_FILES}
+        previous_version = "0.1.0-preview.33"
+        previous_content = {name: self.content[name] for name in package.FILES}
         previous_content['codex_plus/__init__.py'] = ("VERSION = " + repr(previous_version) + "\n").encode()
         previous_content.update(package.plugins(previous_version))
         previous_metadata = package.manifest(previous_content, "0" * 40)

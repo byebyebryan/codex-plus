@@ -24,12 +24,15 @@ def readable(value):
             output.append("Report stored; catalog update failed: " + value["catalog"]["detail"])
         if value.get("project_url"):
             output.append("Project reports: " + value["project_url"])
-        if value.get("expires_at"):
-            output.append("Temporary report deadline: " + value["expires_at"] +
-                          " (eligible for owner-scheduled cleanup).")
         retention = value.get("retention")
+        if value.get("expires_at"):
+            cleanup_note = ("." if isinstance(retention, dict)
+                            else " (eligible for owner-scheduled cleanup).")
+            output.append("Temporary report deadline: " + value["expires_at"] +
+                          cleanup_note)
         if isinstance(retention, dict) and retention.get("eligible_at"):
-            output.append("Cache rotation eligibility: " + retention["eligible_at"] + ".")
+            output.append(f'Eligible for age-based cleanup from {retention["eligible_at"]}. '
+                          "Capacity limits may evict this report sooner.")
         rotation = value.get("rotation")
         if isinstance(rotation, dict):
             evicted = rotation.get("evicted")
@@ -52,7 +55,8 @@ def readable(value):
             retention = row.get("retention")
             eligible_at = retention.get("eligible_at") if isinstance(retention, dict) else None
             if eligible_at:
-                lines.append(f'Eligible for cache rotation from {eligible_at}')
+                lines.append(f'Eligible for age-based cleanup from {eligible_at}. '
+                             "Capacity limits may evict this report sooner.")
             elif row.get("expires_at"):
                 lines.append(f'Eligible for cleanup from {row["expires_at"]}')
         return "\n".join(lines) or "No published reports."

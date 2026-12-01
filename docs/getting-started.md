@@ -96,10 +96,11 @@ the components fit together.
 
 ## Released and source features
 
-**v0.1.0-preview.33** supplies the released workflows shown in these guides. Release archives for workers, monitoring and reporting share a version and source commit. An existing MCP process adopts the selected archive on reconnect. [Release verification](runtime-distribution.md#one-codex-plus-release).
+**v0.1.0-preview.34** supplies the released workflows shown in these guides. Release archives for workers, monitoring and reporting share a version and source commit. An existing MCP process adopts the selected archive on reconnect. [Release verification](runtime-distribution.md#one-codex-plus-release).
 
 | Available in | What to expect |
 | --- | --- |
+| Added in preview.34 | Report cache recovery identifies committed snapshots and eviction totals. Server status detects a stale view-tracking setting. |
 | Added in preview.33 | Opt-in [report cache rotation](html-report-usage.md#rotate-an-opted-in-report-cache) bounds report count, bytes and age, and uses recent views for capacity eviction. |
 | Added in preview.32 | Reporting checks the verified snapshot link for browser handoff. [Temporary report retention](html-report-usage.md#check-capacity-and-expire-temporary-reports) adds quota visibility and owner-scheduled cleanup. |
 | Changed in preview.30 | Luna workflows verify execution evidence. [Routing diagnostics](routing-diagnostics.md) preserve study assignments across primary changes and recover usage after failed turns. |

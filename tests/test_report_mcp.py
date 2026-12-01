@@ -117,18 +117,53 @@ class ReportMCPTests(unittest.TestCase):
         self.assertFalse(malformed_tools["report_publish"]["annotations"]["destructiveHint"])
         self.assertFalse(self.store.exists())
 
-    def test_readable_receipt_shows_cache_retention_and_evictions(self):
+    def test_readable_receipt_clarifies_age_cleanup_and_capacity_evictions(self):
         receipt = {"title": "Current report", "publication": "created", "url": "http://example/report",
                    "delivery": {"state": "verified"}, "catalog": {"state": "updated"},
                    "report_id": "b" * 64, "retention": {"eligible_at": "2030-01-01T00:00:00Z"},
-                   "rotation": {"evicted": [{"title": "Old report", "reason": "age"}]}}
+                   "rotation": {"evicted": [{"title": "Old report", "reason": "capacity"}]}}
         rendered = cli.readable(receipt)
-        self.assertIn("Cache rotation eligibility: 2030-01-01T00:00:00Z", rendered)
+        self.assertIn("Eligible for age-based cleanup from 2030-01-01T00:00:00Z. "
+                      "Capacity limits may evict this report sooner.", rendered)
         self.assertIn("Cache rotation evicted 1 report(s)", rendered)
-        self.assertIn("Old report (age)", rendered)
+        self.assertIn("Old report (capacity)", rendered)
         receipt["rotation"] = {"age": 2, "capacity": 1, "removed_bytes": 100}
         rendered = cli.readable(receipt)
         self.assertIn("Cache rotation evicted 3 report(s) (age: 2, capacity: 1)", rendered)
+
+    def test_mcp_receipt_and_listing_explain_age_cleanup_eligibility(self):
+        options = self.root / "cache.toml"
+        options.write_text("schema=1\ncache_rotation_enabled=true\n")
+        server = Server(options, self.store)
+        source = self.root / "cache-report.html"
+        source.write_text("<h1>Cache result</h1>")
+        deadline = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+        with patch("subprocess.run", side_effect=AssertionError("no native process expected")):
+            published = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                       "params": {"name": "report_publish", "arguments": {
+                                           "source": str(source), "title": "Cache result",
+                                           "expires_at": deadline,
+                                           "check_delivery": False}}})["result"]
+            listed = server.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                                    "params": {"name": "report_list", "arguments": {}}})["result"]
+            cli_output = io.StringIO()
+            with redirect_stdout(cli_output):
+                self.assertEqual(cli.main(["--config", str(options), "--data-root", str(self.store), "get",
+                                           published["structuredContent"]["report_id"]]), 0)
+        eligible_at = published["structuredContent"]["retention"]["eligible_at"]
+        self.assertIn(f"Eligible for age-based cleanup from {eligible_at}. "
+                      "Capacity limits may evict this report sooner.", published["content"][0]["text"])
+        expiry_text = published["content"][0]["text"]
+        self.assertIn(f'Temporary report deadline: {published["structuredContent"]["expires_at"]}', expiry_text)
+        self.assertNotIn("eligible for owner-scheduled cleanup", expiry_text)
+        self.assertIn(f"Eligible for age-based cleanup from {eligible_at}. "
+                      "Capacity limits may evict this report sooner.", cli_output.getvalue())
+        self.assertIn(f'Temporary report deadline: {published["structuredContent"]["expires_at"]}',
+                      cli_output.getvalue())
+        self.assertNotIn("eligible for owner-scheduled cleanup", cli_output.getvalue())
+        self.assertEqual(listed["structuredContent"]["reports"][0]["retention"]["eligible_at"], eligible_at)
+        self.assertIn(f"Eligible for age-based cleanup from {eligible_at}. "
+                      "Capacity limits may evict this report sooner.", listed["content"][0]["text"])
 
     def test_provider_neutral_publish_and_delete_have_structured_truthful_receipts(self):
         source = self.root / "report.html"; source.write_text("<h1>Result</h1>")
@@ -171,13 +206,16 @@ class ReportMCPTests(unittest.TestCase):
     def test_cli_deadline_flag_and_durable_default_use_isolated_store(self):
         source = self.root / "cli-report.html"
         source.write_text("<h1>CLI result</h1>")
+        config = self.root / "legacy-report.toml"
+        config.write_text("schema=1\n")
+        cli_args = ["--config", str(config), "--data-root", str(self.store), "--json"]
         deadline = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
         output = io.StringIO()
         with redirect_stdout(output), patch("subprocess.run", side_effect=AssertionError("unexpected native command")):
-            self.assertEqual(cli.main(["--data-root", str(self.store), "--json", "publish",
+            self.assertEqual(cli.main([*cli_args, "publish",
                                        "--source", str(source), "--title", "Shared CLI"]), 0)
             durable = json.loads(output.getvalue().splitlines()[-1])
-            self.assertEqual(cli.main(["--data-root", str(self.store), "--json", "publish",
+            self.assertEqual(cli.main([*cli_args, "publish",
                                        "--source", str(source), "--title", "Shared CLI",
                                        "--expires-at", deadline]), 0)
             temporary = json.loads(output.getvalue().splitlines()[-1])
@@ -187,10 +225,12 @@ class ReportMCPTests(unittest.TestCase):
         self.assertTrue((Path(temporary["snapshot_path"]) / temporary["entrypoint"]).is_file())
         self.assertNotEqual(durable["report_id"], temporary["report_id"])
         self.assertIn("Temporary report deadline:", cli.readable(temporary))
+        self.assertIn("(eligible for owner-scheduled cleanup).", cli.readable(temporary))
         invalid_root = self.root / "invalid-store"
         errors = io.StringIO()
         with redirect_stderr(errors):
-            result = cli.main(["--data-root", str(invalid_root), "--json", "publish", "--source", str(source),
+            result = cli.main(["--config", str(config), "--data-root", str(invalid_root), "--json",
+                               "publish", "--source", str(source),
                                "--title", "Invalid deadline", "--expires-at", "2030-01-01T00:00:00"])
         self.assertEqual(result, 1)
         self.assertIn("explicit timezone offset", errors.getvalue())
@@ -200,23 +240,25 @@ class ReportMCPTests(unittest.TestCase):
         source = self.root / "expiry.html"
         source.write_text("<h1>Expiry result</h1>")
         root = self.root / "expiry-store"
+        config = self.root / "legacy-report.toml"
+        config.write_text("schema = 1\n")
+        cli_args = ["--config", str(config), "--data-root", str(root), "--json"]
         now = datetime(2030, 1, 1, tzinfo=timezone.utc)
         deadline = (now + timedelta(days=1)).isoformat()
         output = io.StringIO()
         with patch("codex_plus.reports.store.timestamp", return_value=now.isoformat(timespec="microseconds")), \
                 redirect_stdout(output):
-            self.assertEqual(cli.main(["--data-root", str(root), "--json", "publish", "--source", str(source),
-                                       "--title", "Shared"]), 0)
+            self.assertEqual(cli.main([*cli_args, "publish", "--source", str(source), "--title", "Shared"]), 0)
             durable = json.loads(output.getvalue().splitlines()[-1])
-            self.assertEqual(cli.main(["--data-root", str(root), "--json", "publish", "--source", str(source),
-                                       "--title", "Shared", "--expires-at", deadline]), 0)
+            self.assertEqual(cli.main([*cli_args, "publish", "--source", str(source), "--title", "Shared",
+                                       "--expires-at", deadline]), 0)
             temporary = json.loads(output.getvalue().splitlines()[-1])
         with patch("codex_plus.reports.store.timestamp",
                    return_value=(now + timedelta(days=2)).isoformat(timespec="microseconds")), \
                 redirect_stdout(output):
-            self.assertEqual(cli.main(["--data-root", str(root), "--json", "expire"]), 0)
+            self.assertEqual(cli.main([*cli_args, "expire"]), 0)
             preview = json.loads(output.getvalue().splitlines()[-1])
-        reader = Store(cli.load(data_root=root))
+        reader = Store(cli.load(config, data_root=root))
         self.assertEqual(preview["applied"], False)
         self.assertEqual(preview["eligible_count"], 1)
         self.assertEqual(reader.get(durable["report_id"])["state"], "published")
@@ -224,7 +266,7 @@ class ReportMCPTests(unittest.TestCase):
         with patch("codex_plus.reports.store.timestamp",
                    return_value=(now + timedelta(days=2)).isoformat(timespec="microseconds")), \
                 redirect_stdout(output):
-            self.assertEqual(cli.main(["--data-root", str(root), "--json", "expire", "--apply"]), 0)
+            self.assertEqual(cli.main([*cli_args, "expire", "--apply"]), 0)
             applied = json.loads(output.getvalue().splitlines()[-1])
         self.assertEqual(applied["expired"], [temporary["report_id"]])
         self.assertEqual(reader.get(durable["report_id"])["state"], "published")

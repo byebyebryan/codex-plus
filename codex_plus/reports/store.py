@@ -21,6 +21,7 @@ from .config import Config, absolute_path
 
 CHUNK = 128 * 1024
 MAX_RECORD = 2 * 1024 * 1024
+MAX_VIEW_RECORD = 512
 MAX_IDENTITIES = 10000
 MAX_EXPIRY_BATCH = 200
 OWNER = {"schema": 1, "component": "codex-plus-report"}
@@ -123,17 +124,29 @@ def atomic_bytes(path, data):
         temporary.unlink(missing_ok=True)
 
 
-def read_json(path):
+class InvalidMetadata(ValueError):
+    """An owned regular record contains unusable data."""
+
+
+def read_json(path, *, maximum=MAX_RECORD):
     no_links(path)
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd, "rb") as stream:
-        st = os.fstat(stream.fileno())
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_size > MAX_RECORD:
-            raise ValueError("unsafe or oversized report metadata")
-        raw = stream.read(MAX_RECORD + 1)
-    if len(raw) > MAX_RECORD:
-        raise ValueError("oversized report metadata")
-    return json.loads(raw)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            raise ValueError("unsafe report metadata")
+        if st.st_size > maximum:
+            raise InvalidMetadata("oversized report metadata")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            raw = stream.read(maximum + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > maximum:
+        raise InvalidMetadata("oversized report metadata")
+    try:
+        return json.loads(raw)
+    except (ValueError, RecursionError) as error:
+        raise InvalidMetadata(str(error)) from error
 
 
 def files_under(root, maximum):
@@ -222,7 +235,7 @@ class Store:
             return False
         if read_json(self.marker) not in (OWNER, CACHE_OWNER, ACTIVATING_OWNER):
             raise ValueError("report store ownership/schema does not match")
-        for name in ("public", "metadata", "staging", "trash", "access"):
+        for name in ("public", "metadata", "staging", "trash"):
             if (self.root / name).exists():
                 owned_directory(self.root / name)
         return True
@@ -537,14 +550,35 @@ class Store:
     def _view_path(self, report_id):
         return self.root / "access" / (identity(report_id) + ".json")
 
+    def _access_directory(self):
+        access = self.root / "access"
+        access.lstat()
+        owned_directory(access)
+        return access
+
+    def _view_time(self, record):
+        try:
+            self._access_directory()
+            view = read_json(self._view_path(record["report_id"]), maximum=MAX_VIEW_RECORD)
+        except FileNotFoundError:
+            return None
+        if not isinstance(view, dict):
+            raise InvalidMetadata("invalid report view record")
+        try:
+            expiry_deadline(view.get("created_at"))
+            viewed_at = expiry_deadline(view.get("viewed_at"))
+        except ValueError as error:
+            raise InvalidMetadata("invalid report view timestamp") from error
+        if view["created_at"] == record["created_at"]:
+            return viewed_at
+        return None
+
     def _last_view(self, record):
         try:
-            view = read_json(self._view_path(record["report_id"]))
-        except FileNotFoundError:
-            return record["created_at"]
-        if isinstance(view, dict) and view.get("created_at") == record["created_at"]:
-            return max(record["created_at"], expiry_deadline(view.get("viewed_at")))
-        return record["created_at"]
+            viewed_at = self._view_time(record)
+        except (OSError, ValueError):
+            viewed_at = None
+        return max(record["created_at"], viewed_at) if viewed_at else record["created_at"]
 
     def record_view(self, report_id, created_at):
         if not self.config.cache_rotation_enabled:
@@ -561,17 +595,55 @@ class Store:
                 return
             if record["state"] != "published" or record["created_at"] != created_at:
                 return
-            viewed = max(self._last_view(record), timestamp())
+            try:
+                previous = self._view_time(record)
+            except InvalidMetadata:
+                previous = None
+            viewed = max(created_at, previous or created_at, timestamp())
             path = self._view_path(report_id)
             owned_directory(path.parent, create=True)
             atomic_bytes(path, canonical({"created_at": created_at, "viewed_at": viewed}))
 
-    def _forget_view(self, report_id):
+    def _forget_view(self, report_id, *, strict=False):
         path = self._view_path(report_id)
-        no_links(path)
-        if path.exists():
+        try:
+            self._access_directory()
+            entry = path.lstat()
+            if not stat.S_ISREG(entry.st_mode) or entry.st_uid != os.getuid():
+                raise ValueError("unsafe report view metadata")
             path.unlink()
             sync_directory(path.parent)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError):
+            # Recency is advisory, including during recovery after a commit.
+            if strict:
+                raise
+
+    def _view_gaps(self, records):
+        try:
+            entries = list(self._access_directory().iterdir())
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError):
+            return [{"state": "unavailable_view_directory"}]
+        published = {r["report_id"]: r for r in records if r["state"] == "published"}
+        gaps = []
+        for entry in entries:
+            if not re.fullmatch(r"[0-9a-f]{64}\.json", entry.name):
+                continue
+            report_id = entry.stem
+            record = published.get(report_id)
+            if record is None:
+                gaps.append({"report_id": report_id, "state": "orphaned_view_record"})
+                continue
+            try:
+                self._view_time(record)
+            except InvalidMetadata:
+                gaps.append({"report_id": report_id, "state": "invalid_view_record"})
+            except (OSError, ValueError):
+                gaps.append({"report_id": report_id, "state": "unavailable_view_record"})
+        return gaps
 
     def _check_rotation_inventory(self, inventory):
         if any(r["state"] in ("prepared", "deleting") for r in inventory):
@@ -651,11 +723,14 @@ class Store:
             if any(status[key]["used"] > status[key]["limit"] for key in ("reports", "bytes")):
                 raise ValueError("surviving reports exceed the compatible legacy limits")
             # Clear recency before old writers may replace generations and take over.
-            access = self.root / "access"
-            if access.exists():
+            try:
+                access = self._access_directory()
+            except FileNotFoundError:
+                pass
+            else:
                 for path in access.iterdir():
                     if not path.name.startswith(".write-"):
-                        self._forget_view(path.stem)
+                        self._forget_view(path.stem, strict=True)
                     else:
                         no_links(path)
                         path.unlink()
@@ -761,8 +836,11 @@ class Store:
         self.cache_operation.unlink()
         sync_directory(self.root)
         removed = {reason: sum(v["reason"] == reason for v in victims) for reason in ("age", "capacity")}
-        return {"state": "cache-rotation-completed", "catalog": new_catalog,
-                "rotation": {**removed, "removed_bytes": sum(v["bytes"] for v in victims)}}
+        result = {"state": "cache-rotation-completed", "catalog": new_catalog,
+                  "rotation": {**removed, "removed_bytes": sum(v["bytes"] for v in victims)}}
+        if candidate is not None:
+            result["committed_report_id"] = candidate["report_id"]
+        return result
 
     def _publish_cache(self, source, items, report_id, snapshot, total, deadline):
         with self.locked():
@@ -966,6 +1044,8 @@ class Store:
         gaps = [{"report_id": r["report_id"], "state": r["state"]} for r in records if r["state"] in ("prepared", "deleting")]
         gaps += [{"report_id": r["report_id"], "state": "missing_snapshot"} for r in records
                  if r["state"] == "published" and not (self.root / "public" / r["report_id"]).is_dir()]
+        if cache:
+            gaps.extend(self._view_gaps(records))
         public = self.root / "public"
         for path in public.iterdir() if public.exists() else []:
             if path.name != "index.html" and not path.name.startswith(".write-") and path.name not in known:
@@ -1022,12 +1102,13 @@ class Store:
         if not apply or preview["store"] == "absent":
             return {"applied": False, "preview": preview}
         repaired = []
+        recovery = None
         with self.locked(create=False, cache_admin=True):
             owner = read_json(self.marker)
             self._require_writer(owner, repair=True)
             if owner == ACTIVATING_OWNER or (owner == CACHE_OWNER and self.cache_operation.exists()):
-                result = self._resume_rotation()
-                repaired.append(result["state"])
+                recovery = self._resume_rotation()
+                repaired.append(recovery["state"])
             for record in self.records():
                 if record["state"] == "prepared" and (self.root / "public" / record["report_id"]).exists():
                     self.verify(record); record["state"] = "published"; self.save(record)
@@ -1068,4 +1149,9 @@ class Store:
                         self._delete_locked(record)
                         repaired.append("trash:" + record["trash_id"])
             catalog_state = self.catalog_result()
-        return {"applied": True, "repaired": repaired, "catalog": catalog_state, "remaining": self.doctor()}
+        result = {"applied": True, "repaired": repaired, "catalog": catalog_state, "remaining": self.doctor()}
+        if recovery is not None:
+            result["cache_recovery"] = {
+                key: recovery[key] for key in ("state", "committed_report_id", "rotation") if key in recovery
+            }
+        return result

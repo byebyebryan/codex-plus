@@ -56,6 +56,147 @@ class RotationTests(unittest.TestCase):
         for evicted in (middle, last):
             self.assertFalse(Path(evicted["snapshot_path"]).exists())
 
+    def test_corrupt_view_uses_publication_time_when_rotation_needs_capacity(self):
+        first = self.publish("First", 0)
+        middle = self.publish("Middle", 1)
+        last = self.publish("Last", 2)
+        self.view(first, 3)
+        self.view(middle, 4)
+        first_view = self.store._view_path(first["report_id"])
+        corrupt = b'{"created_at":'
+        first_view.write_bytes(corrupt)
+
+        self.assertEqual(self.store.doctor()["gaps"], [
+            {"report_id": first["report_id"], "state": "invalid_view_record"},
+        ])
+        self.assertEqual(first_view.read_bytes(), corrupt)
+        added = self.publish("Added", 5)
+        self.assertEqual(added["rotation"], {"age": 0, "capacity": 2, "removed_bytes": 22})
+        self.assertEqual(self.ids(), {middle["report_id"], added["report_id"]})
+        self.assertFalse(Path(first["snapshot_path"]).exists())
+        self.assertFalse(Path(last["snapshot_path"]).exists())
+        self.assertFalse(first_view.exists())
+        self.assertEqual(self.store.doctor()["gaps"], [])
+
+    def test_a_new_view_replaces_bad_owned_records(self):
+        report = self.publish("Report")
+        self.view(report, 1)
+        path = self.store._view_path(report["report_id"])
+        gap = {"report_id": report["report_id"], "state": "invalid_view_record"}
+        bad_timestamp = store_module.canonical({"created_at": date(0), "viewed_at": "invalid"})
+        for day, corrupt in enumerate((b"\xff", b"[]", bad_timestamp,
+                                       b"x" * (store_module.MAX_VIEW_RECORD + 1)), 2):
+            with self.subTest(day=day):
+                path.write_bytes(corrupt)
+                self.assertEqual(self.store.doctor()["gaps"], [gap])
+                self.assertEqual(path.read_bytes(), corrupt)
+                self.view(report, day)
+                self.assertEqual(read_json(path), {"created_at": date(0), "viewed_at": date(day)})
+                self.assertEqual(self.store.doctor()["gaps"], [])
+
+    def test_an_unsafe_view_record_is_diagnosed_and_remains_protected(self):
+        first = self.publish("First")
+        self.publish("Middle", 1)
+        self.publish("Last", 2)
+        self.view(first, 3)
+        path = self.store._view_path(first["report_id"])
+        external_view = self.root / "outside-view.json"
+        path.rename(external_view)
+        before = external_view.read_bytes()
+        path.symlink_to(external_view)
+
+        self.assertEqual(self.store.doctor()["gaps"], [
+            {"report_id": first["report_id"], "state": "unavailable_view_record"},
+        ])
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            self.view(first, 4)
+        added = self.publish("Added", 5)
+        self.assertEqual(added["rotation"], {"age": 0, "capacity": 2, "removed_bytes": 22})
+        self.assertEqual(self.store.list()["total"], 2)
+        self.assertFalse(Path(first["snapshot_path"]).exists())
+        self.assertFalse(self.store.cache_operation.exists())
+        self.assertTrue(path.is_symlink())
+        self.assertEqual(external_view.read_bytes(), before)
+        self.assertEqual(self.store.doctor()["gaps"], [
+            {"report_id": first["report_id"], "state": "orphaned_view_record"},
+        ])
+
+    def test_age_rotation_repair_reports_committed_report_and_exact_effects(self):
+        first = self.publish("Old", 0)
+        retained = self.publish("Current", 50)
+        sidecar = self.store._view_path(first["report_id"])
+        sidecar.mkdir(parents=True)
+        with patch.object(self.store, "rebuild", side_effect=OSError("simulated catalog failure")):
+            with self.assertRaisesRegex(OSError, "catalog failure"):
+                self.publish("New", 61)
+
+        self.assertFalse(Path(first["snapshot_path"]).exists())
+        candidate = next(row for row in self.store.list()["reports"] if row["title"] == "New")
+        self.assertTrue(self.store.doctor()["cache_rotation"]["pending"])
+        result = self.store.repair(apply=True)
+        self.assertEqual(result["cache_recovery"], {
+            "state": "cache-rotation-completed",
+            "committed_report_id": candidate["report_id"],
+            "rotation": {"age": 1, "capacity": 0, "removed_bytes": 11},
+        })
+        self.assertIn("cache-rotation-completed", result["repaired"])
+        self.assertEqual(result["remaining"]["catalog"], "current")
+        self.assertFalse(result["remaining"]["cache_rotation"]["pending"])
+        self.assertEqual(self.ids(), {retained["report_id"], candidate["report_id"]})
+        self.assertTrue(sidecar.is_dir())
+        self.assertEqual(self.publish("Another", 62)["publication"], "created")
+        self.assertNotIn("cache_recovery", self.store.repair(apply=True))
+
+    def test_manual_delete_finishes_with_an_unavailable_view_entry(self):
+        report = self.publish("Report")
+        path = self.store._view_path(report["report_id"])
+        path.mkdir(parents=True)
+        sentinel = path / "sentinel"
+        sentinel.write_text("keep")
+        result = self.store.delete(report["report_id"])
+        self.assertEqual(result["state"], "deleted")
+        self.assertEqual(self.store.doctor()["catalog"], "current")
+        self.assertEqual(self.store.doctor()["gaps"], [
+            {"report_id": report["report_id"], "state": "orphaned_view_record"},
+        ])
+        self.assertFalse(Path(report["snapshot_path"]).exists())
+        self.assertEqual(sentinel.read_text(), "keep")
+
+    def test_unsafe_view_directory_is_advisory_for_publishing(self):
+        first = self.publish("First")
+        self.publish("Second", 1)
+        self.publish("Third", 2)
+        access = self.store.root / "access"
+        outside = self.root / "outside"
+        outside.mkdir()
+        access.symlink_to(outside, target_is_directory=True)
+        self.assertEqual(self.store.doctor()["gaps"], [{"state": "unavailable_view_directory"}])
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            self.view(first, 3)
+        self.assertEqual(self.publish("Fourth", 4)["rotation"]["capacity"], 2)
+        self.assertFalse(self.store.doctor()["cache_rotation"]["pending"])
+        self.assertTrue(access.is_symlink())
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_unsuitable_metadata_paths_and_wrap_errors_do_not_leak_descriptors(self):
+        report = self.publish("Report")
+        path = self.store._view_path(report["report_id"])
+        path.mkdir(parents=True)
+        descriptors = Path("/proc/self/fd")
+        before = len(list(descriptors.iterdir()))
+        for day in range(1, 6):
+            with self.assertRaisesRegex(ValueError, "unsafe report metadata"):
+                self.view(report, day)
+            self.assertEqual(self.store.doctor()["gaps"], [
+                {"report_id": report["report_id"], "state": "unavailable_view_record"},
+            ])
+        self.assertEqual(len(list(descriptors.iterdir())), before)
+
+        with patch.object(store_module.os, "fdopen", side_effect=OSError("simulated wrap failure")):
+            with self.assertRaisesRegex(OSError, "wrap failure"):
+                read_json(self.store.marker)
+        self.assertEqual(len(list(descriptors.iterdir())), before)
+
     def test_byte_pressure_and_headroom_even_at_low_count(self):
         self.store = Store(replace(self.config, max_store_reports=100))
         self.source.write_text("A" * 20)
@@ -165,6 +306,7 @@ class RotationTests(unittest.TestCase):
             self.publish("Other", 62)
         result = self.store.repair(apply=True)
         self.assertIn("unpublished-cache-candidate", result["repaired"])
+        self.assertEqual(result["cache_recovery"], {"state": "unpublished-cache-candidate"})
         self.assertEqual(self.ids(), {first["report_id"]})
         self.assertFalse(self.store.cache_operation.exists())
         self.assertEqual(self.store.reservations(), [])
@@ -205,7 +347,13 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(self.store.record(second["report_id"])["state"], "deleted")
         self.view(last, 4)  # Pending mutation is fenced.
         self.assertFalse(self.store._view_path(last["report_id"]).exists())
-        self.store.repair(apply=True)
+        candidate = next(row for row in self.store.list()["reports"] if row["title"] == "Candidate")
+        result = self.store.repair(apply=True)
+        self.assertEqual(result["cache_recovery"], {
+            "state": "cache-rotation-completed",
+            "committed_report_id": candidate["report_id"],
+            "rotation": {"age": 0, "capacity": 2, "removed_bytes": 22},
+        })
         self.assertEqual({r["title"] for r in self.store.list()["reports"]}, {"Last", "Candidate"})
         self.assertFalse(self.store.cache_operation.exists())
 

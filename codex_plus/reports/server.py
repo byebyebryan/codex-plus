@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import socket
 import stat
 import subprocess
@@ -300,14 +301,32 @@ class Controller:
 
     def status(self):
         owner = self.owned()
-        if owner is None: return {'state': 'stopped', 'session': self.session, 'url': self.config.base_url}
+        tracking_configured = bool(getattr(self.config, 'cache_rotation_enabled', False))
+        unknown_tracking = {'serving': False,
+                            'cache_view_tracking_configured': tracking_configured,
+                            'cache_view_tracking_advertised': None,
+                            'cache_view_tracking_compatible': None}
+        if owner is None:
+            return {'state': 'stopped', 'session': self.session, 'url': self.config.base_url,
+                    **unknown_tracking}
         result = {'state': 'unhealthy', 'session': self.session, 'session_id': owner['session_id'],
-                  'pid': owner['pid'], 'url': self.config.base_url}
-        if owner['dead']: return {**result, 'detail': 'the HTTP server process has exited'}
+                  'pid': owner['pid'], 'url': self.config.base_url, **unknown_tracking}
+        if owner['dead']:
+            return {**result, 'detail': 'the HTTP server process has exited'}
         try:
             value = health(self.config)
             if value.get('instance') != owner['instance']: raise ValueError('the endpoint instance differs')
-            return {**result, 'state': 'running', 'version': value['version']}
+            # Older server binaries omit this capability when disabled.
+            tracking_advertised = value.get('cache_view_tracking', False) is True
+            tracking_compatible = tracking_configured == tracking_advertised
+            healthy = {**result, 'state': 'running', 'serving': True, 'version': value['version'],
+                       'cache_view_tracking_advertised': tracking_advertised,
+                       'cache_view_tracking_compatible': tracking_compatible}
+            if not tracking_compatible:
+                command = f'codex-report-server --config {shlex.quote(str(self.path))} restart'
+                healthy['detail'] = ('The HTTP server is serving with stale cache view tracking. '
+                                     f'Restart explicitly with the same selected config using `{command}` to apply it.')
+            return healthy
         except (OSError, ValueError) as error:
             return {**result, 'detail': str(error)[:1024]}
 
@@ -330,6 +349,8 @@ class Controller:
                 if not restart and not (recover_dead and owner['dead']):
                     result = self.status()
                     if result['state'] != 'running': raise ValueError('the owned server is unhealthy; use restart or attach to inspect it')
+                    if not result['cache_view_tracking_compatible']:
+                        raise ValueError(result['detail'])
                     return {**result, 'reused': True}
                 self.stop_owned()
             store = Store(self.config)
@@ -348,7 +369,10 @@ class Controller:
                     result = self.status()
                 except (OSError, ValueError):
                     time.sleep(0.05); continue
-                if result['state'] == 'running': return {**result, 'reused': False}
+                if result['state'] == 'running':
+                    if not result['cache_view_tracking_compatible']:
+                        raise ValueError(result['detail'])
+                    return {**result, 'reused': False}
                 time.sleep(0.05)
             raise ValueError('HTTP server did not become ready; attach to codex-report-server to inspect its output')
 
@@ -379,7 +403,21 @@ def main(argv=None):
             os.execvpe('tmux', [*controller.command, 'attach-session', '-t', owner['session_id']],
                       controller.environment)
         else: result = controller.status()
-        print(json.dumps(result) if args.json else f'{SESSION}: {result["state"]}\n{result.get("url") or "Hosting is unconfigured."}')
+        if args.json:
+            print(json.dumps(result))
+        else:
+            lines = [f'{SESSION}: {result["state"]}', result.get('url') or 'Hosting is unconfigured.']
+            if result.get('cache_view_tracking_compatible') is not None:
+                configured = 'enabled' if result['cache_view_tracking_configured'] else 'disabled'
+                advertised = 'enabled' if result['cache_view_tracking_advertised'] else 'disabled'
+                if result['cache_view_tracking_compatible']:
+                    lines.append(f'Cache view tracking: {configured} (compatible)')
+                else:
+                    lines.append(f'Cache view tracking is mismatched. Configured: {configured}. '
+                                 f'Server advertises: {advertised}. {result["detail"]}')
+            elif result.get('detail'):
+                lines.append('Detail: ' + result['detail'])
+            print('\n'.join(lines))
         return 0 if result['state'] != 'unhealthy' else 1
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(json.dumps({'error': str(error)[:1024]}) if args.json else 'Report server error: ' + str(error), file=sys.stderr)

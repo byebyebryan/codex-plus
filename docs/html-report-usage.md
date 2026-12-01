@@ -201,10 +201,26 @@ codex-plus-report --config /absolute/report-legacy.toml cache-deactivate
 
 If cleanup was interrupted, first use the active cache config with the existing
 `repair --apply` operation to finish verified prepared work, deletions and
-trash cleanup. After deactivation completes with the legacy marker restored,
-switch writers to the compatible config and older report CLI if needed.
+trash cleanup. For example,
+`codex-plus-report --config /absolute/report.toml --json repair --apply` returns
+an additive `cache_recovery` object when it resumes the journal, with
+`committed_report_id` for a committed publish and the age, capacity and
+removed-byte totals. Activation repair can have rotation totals only. After
+deactivation completes with the legacy marker restored, switch writers to the
+compatible config and older report CLI if needed.
 
-For automatic cleanup, the store owner can schedule `expire --apply`. For
+The built-in HTTP server captures its cache view tracking setting at startup.
+After cache activation or deactivation changes `cache_rotation_enabled`, check
+that the config selected by the built-in server has the matching setting. Use
+that server config for both status and restart. For example,
+`codex-report-server --config /absolute/server-report.toml status` reports any
+tracking mismatch. Run
+`codex-report-server --config /absolute/server-report.toml restart` to explicitly
+apply the setting. A normal start or autostart-enabled publish surfaces the
+restart requirement and leaves the serving process running.
+Report delivery continues until the explicit restart.
+
+For automatic cleanup in a legacy store, the owner can schedule `expire --apply`. For
 example, install these user units for the selected publisher and config, then
 enable the timer. The service runs in batches and uses the host's UTC clock to
 compare deadlines.
@@ -276,13 +292,16 @@ codex-report-server stop
 **Start.** The first start initializes an owned store if needed and starts a
 detached tmux session with an `http` window. The conventional config names
 the session `codex-report-server`. Other configs get stable, distinct names.
-Starting again reuses a healthy owned server. Its pane starts in the configured
-report data root, and HTTP serves that store’s `public` subtree.
+Starting again reuses a healthy owned server whose cache view tracking matches
+the selected config. Its pane starts in the configured report data root, and
+HTTP serves that store’s `public` subtree.
 
 **Publish.** New reports appear without a server restart. With
 `server_autostart = true`, publication starts a missing server, reuses a
-healthy one or replaces an exited owned pane. A foreign session or listener
-and an unhealthy live server are left alone. An explicit `--data-root`
+compatible healthy one or replaces an exited owned pane. A foreign session or
+listener, an unhealthy live server, and a live server with stale cache view
+tracking are left alone. The stale capability is reported with an explicit
+restart requirement. An explicit `--data-root`
 override needs matching store settings in the chosen config for autostart.
 Read-only get, list and doctor commands leave the server as they find it.
 

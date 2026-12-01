@@ -336,6 +336,120 @@ class ServerTests(unittest.TestCase):
         with self.assertRaises(ValueError): replace(options, server_autostart='yes')
 
     @unittest.skipUnless(shutil.which('tmux'), 'tmux control is optional')
+    def test_cache_activation_and_deactivation_require_explicit_server_restart(self):
+        report = self.publish()
+        socket_path = self.root / 'tmux.sock'
+        tmux_control = server.Controller(self.options, self.config, socket_path=socket_path)
+        self.addCleanup(lambda: tmux_control.tmux('kill-server', optional=True))
+
+        def write_config(cache_enabled):
+            self.config.write_text(
+                f'schema = 1\ndata_root = {json.dumps(str(self.options.data_root))}\n'
+                f'base_url = {json.dumps(self.options.base_url)}\nserver_bind = "127.0.0.1"\n'
+                f'server_autostart = true\ncache_rotation_enabled = {str(cache_enabled).lower()}\n')
+            return load(self.config)
+
+        def assert_report_served():
+            url = f'http://127.0.0.1:{self.port}/reports/{report["report_id"]}/'
+            with self.opener.open(url, timeout=3) as response:
+                self.assertEqual(response.status, 200)
+                self.assertIn(b'Static report', response.read())
+
+        def assert_health_tracking(expected):
+            url = f'http://127.0.0.1:{self.port}/reports/_server-health'
+            with self.opener.open(url, timeout=3) as response:
+                value = json.load(response)
+            self.assertEqual(value.get('cache_view_tracking', False), expected)
+            return value
+
+        config = write_config(False)
+        controller = server.Controller(config, self.config, socket_path=socket_path)
+        first = controller.start()
+        self.assertTrue(first['serving'])
+        self.assertTrue(first['cache_view_tracking_compatible'])
+        self.assertFalse(first['cache_view_tracking_configured'])
+        self.assertFalse(first['cache_view_tracking_advertised'])
+        assert_report_served()
+        assert_health_tracking(False)
+
+        # Activate the disposable store while the already-running HTTP process
+        # still has its original disabled tracking setting in memory.
+        config = write_config(True)
+        cache_store = Store(config)
+        plan = cache_store.preview_rotation()
+        cache_store.activate_rotation(plan['plan_digest'])
+        controller = server.Controller(config, self.config, socket_path=socket_path)
+        stale = controller.status()
+        self.assertEqual(stale['state'], 'running')
+        self.assertTrue(stale['serving'])
+        self.assertTrue(stale['cache_view_tracking_configured'])
+        self.assertFalse(stale['cache_view_tracking_advertised'])
+        self.assertFalse(stale['cache_view_tracking_compatible'])
+        self.assertIn('Restart explicitly', stale['detail'])
+        self.assertEqual(stale['pid'], first['pid'])
+        status_output = io.StringIO()
+        with redirect_stdout(status_output):
+            self.assertEqual(server.main(['--config', str(self.config), '--tmux-socket', str(socket_path), 'status']), 0)
+        self.assertIn('Cache view tracking is mismatched', status_output.getvalue())
+        self.assertIn('Restart explicitly', status_output.getvalue())
+        with self.assertRaisesRegex(ValueError, 'Restart explicitly'):
+            controller.start()
+        with patch('codex_plus.reports.server.Controller', return_value=controller):
+            ensured = hosting.ensure_server(config, self.config)
+        self.assertEqual(ensured['state'], 'unavailable')
+        self.assertIn('Restart explicitly', ensured['detail'])
+        still_stale = controller.status()
+        self.assertEqual(still_stale['session_id'], first['session_id'])
+        self.assertEqual(still_stale['pid'], first['pid'])
+        assert_report_served()
+        assert_health_tracking(False)
+
+        active = controller.start(restart=True)
+        self.assertNotEqual(active['pid'], first['pid'])
+        self.assertTrue(active['serving'])
+        self.assertTrue(active['cache_view_tracking_compatible'])
+        self.assertTrue(active['cache_view_tracking_configured'])
+        self.assertTrue(active['cache_view_tracking_advertised'])
+        assert_report_served()
+        assert_health_tracking(True)
+        deadline = time.monotonic() + 3
+        record = cache_store.record(report['report_id'])
+        while cache_store._view_time(record) is None and time.monotonic() < deadline:
+            assert_report_served()
+            time.sleep(0.02)
+        self.assertIsNotNone(cache_store._view_time(record))
+
+        # Deactivate the same disposable cache under its compatible legacy
+        # config while the tracking-enabled server remains alive.
+        config = write_config(False)
+        Store(config).deactivate_rotation()
+        controller = server.Controller(config, self.config, socket_path=socket_path)
+        stale = controller.status()
+        self.assertEqual(stale['state'], 'running')
+        self.assertTrue(stale['serving'])
+        self.assertFalse(stale['cache_view_tracking_configured'])
+        self.assertTrue(stale['cache_view_tracking_advertised'])
+        self.assertFalse(stale['cache_view_tracking_compatible'])
+        self.assertIn('Restart explicitly', stale['detail'])
+        with self.assertRaisesRegex(ValueError, 'Restart explicitly'):
+            controller.start()
+        with patch('codex_plus.reports.server.Controller', return_value=controller):
+            ensured = hosting.ensure_server(config, self.config)
+        self.assertEqual(ensured['state'], 'unavailable')
+        self.assertIn('Restart explicitly', ensured['detail'])
+        assert_report_served()
+        assert_health_tracking(True)
+
+        legacy = controller.start(restart=True)
+        self.assertNotEqual(legacy['pid'], active['pid'])
+        self.assertTrue(legacy['serving'])
+        self.assertTrue(legacy['cache_view_tracking_compatible'])
+        self.assertFalse(legacy['cache_view_tracking_configured'])
+        self.assertFalse(legacy['cache_view_tracking_advertised'])
+        assert_report_served()
+        assert_health_tracking(False)
+
+    @unittest.skipUnless(shutil.which('tmux'), 'tmux control is optional')
     def test_tmux_survives_launcher_exit_reuses_session_and_preserves_other_sessions(self):
         controller = server.Controller(self.options, self.config, socket_path=self.root / 'tmux.sock')
         self.addCleanup(lambda: controller.tmux('kill-session', '-t', '=unrelated-test', optional=True))
