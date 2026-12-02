@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -53,6 +54,43 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(config['default_tools_approval_mode'], 'writes')
         self.assertNotIn('peer_send', config['tools'])
         self.assertIn('peer_send', package.mcp_config(prefix, allow_peer_send=True)['tools'])
+
+    def test_relocated_audit_collects_and_replays_without_source_or_live_daemon(self):
+        from test_daily_audit_native import DailyAuditNativeTests
+
+        native = DailyAuditNativeTests()
+        native.setUp()
+        self.addCleanup(native.doCleanups)
+        runtime = self.root / 'journal-state'
+        runtime.mkdir(mode=0o700)
+        (native.home / 'config.toml').write_text('[mcp_servers.codex_plus]\nargs=["--state-root",'
+                                                + json.dumps(str(runtime)) + ']\n')
+        prefix = self.root / 'relocated runtime'
+        package.install(self.archive(), prefix)
+        package.activate(prefix, self.metadata['source_revision'])
+        diagnostics = prefix / 'current/scripts/codex-plus-diagnostics'
+        env = {'HOME': str(self.root / 'unused-home'), 'CODEX_HOME': str(native.home),
+               'PATH': '/unavailable', 'PYTHONPATH': '', 'PYTHONDONTWRITEBYTECODE': '1'}
+
+        def run(*args, environment=env):
+            return json.loads(subprocess.check_output([sys.executable, '-B', str(diagnostics), *args],
+                text=True, cwd=self.root, env=environment, timeout=10))
+
+        self.assertEqual(run('audit', 'preflight')['runtime_state_root'], str(runtime))
+        audit = self.root / 'collected'
+        run('audit', 'collect', '--directory', str(audit), '--start', '2026-11-20T00:00:00+00:00',
+            '--stop', '2026-11-21T00:00:00+00:00')
+        summary = json.loads((audit / 'summary.json').read_text())
+        self.assertEqual(summary['native']['component_calls']['peers']['no_identified_call'], 1)
+        frozen = self.root / 'aggregate only'
+        frozen.mkdir(mode=0o700)
+        shutil.copy2(audit / 'summary.json', frozen)
+        offline = {**env, 'CODEX_HOME': 'invalid-unusable-home'}
+        run('audit', 'replay', '--directory', str(frozen), environment=offline)
+        self.assertEqual((frozen / 'baseline.html').read_bytes(), (audit / 'baseline.html').read_bytes())
+        run('audit', 'verify', '--directory', str(frozen), environment=offline)
+        self.assertFalse((frozen / 'case-index.json').exists())
+        self.assertFalse((runtime / 'diagnostics').exists())
 
     def test_checksum_content_and_link_attacks_are_rejected_before_installation(self):
         archive = self.archive()
@@ -123,11 +161,12 @@ class PackageTests(unittest.TestCase):
         for number, inventory, has_diagnostics in (
                 (21, package.PREVIEW_NINETEEN_FILES, False),
                 (22, package.PREVIEW_TWENTYTWO_FILES, True),
-                (26, package.RUNTIME_FILES, True),
-                (27, package.RUNTIME_FILES, True),
-                (28, package.RUNTIME_FILES, True),
-                (29, package.RUNTIME_FILES, True),
-                (30, package.RUNTIME_FILES, True)):
+                (26, package.PREVIEW_THIRTYFOUR_FILES, True),
+                (27, package.PREVIEW_THIRTYFOUR_FILES, True),
+                (28, package.PREVIEW_THIRTYFOUR_FILES, True),
+                (29, package.PREVIEW_THIRTYFOUR_FILES, True),
+                (30, package.PREVIEW_THIRTYFOUR_FILES, True),
+                (34, package.PREVIEW_THIRTYFOUR_FILES, True)):
             with self.subTest(version=number):
                 version = '0.1.0-preview.' + str(number)
                 revision = ('e' if number == 21 else 'f') * 40
@@ -140,6 +179,7 @@ class PackageTests(unittest.TestCase):
                 package.activate(prefix, revision)
                 self.assertEqual(package.verify_install(installed)['version'], version)
                 self.assertEqual((installed / 'scripts/codex-plus-diagnostics').exists(), has_diagnostics)
+                self.assertFalse((installed / 'codex_plus/daily_audit.py').exists())
                 package.install(self.archive(), prefix)
                 package.activate(prefix, '1' * 40)
                 package.activate(prefix, revision)

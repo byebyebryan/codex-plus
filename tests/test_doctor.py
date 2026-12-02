@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from codex_plus import doctor, package
+from codex_plus import context, doctor, package
 from codex_plus.native import RpcError
 from test_peers import A
 
@@ -176,6 +176,39 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(calls, [['rtk', 'proxy', 'codex', '--version'], ['rtk', 'proxy', 'codex', 'app-server', 'daemon', 'version']])
         self.assertFalse(Path(private_state).exists())
 
+    def test_audit_preflight_matches_doctor_and_preserves_route_override(self):
+        home = self.root / 'audit-home'
+        home.mkdir()
+        index = home / 'state_5.sqlite'
+        index.write_bytes(b'paths-only preflight leaves even invalid database bytes untouched')
+        runtime = self.root / 'mcp-state'
+        runtime.mkdir(mode=0o700)
+        direct = self.root / 'shell-state'
+        routing = self.root / 'private-ledgers'
+        routing.mkdir(mode=0o700)
+        (home / 'config.toml').write_text('[mcp_servers.codex_plus]\nargs=['
+            + json.dumps('--state-root=' + str(runtime)) + ']\n'
+            + 'env={CODEX_PLUS_STATE_ROOT=' + json.dumps(str(self.root / 'mcp-env')) + '}\n')
+        with patch.dict(os.environ, {'CODEX_HOME': str(home), 'CODEX_PLUS_STATE_ROOT': str(direct)}):
+            selected = context.resolve()
+            self.assertEqual(context.audit_runtime_root(selected), (runtime, 'mcp_argument'))
+            overridden = context.audit_preflight(selected, direct, routing)
+            self.assertEqual(overridden['runtime_state_root'], str(direct))
+            self.assertEqual(overridden['routing_state_root'], str(routing))
+            self.assertEqual(overridden['state'], 'partial')
+            normal = doctor.diagnose(check_native=False)
+            preflight = context.audit_preflight(selected)
+            self.assertEqual(normal['daily_audit'], {**preflight, 'capability': 'not_installed'})
+            self.assertEqual(normal['environment']['state_root'], str(runtime))
+            self.assertEqual(normal['daily_audit']['state'], 'ready')
+            (home / 'config.toml').write_text('[mcp_servers.codex_plus]\nenv={CODEX_PLUS_STATE_ROOT=""}\n')
+            self.assertEqual(context.audit_runtime_root(selected), (selected.default_state_root, 'mcp_home_default'))
+            self.assertEqual(doctor.diagnose(check_native=False)['environment']['state_root'],
+                             str(selected.default_state_root))
+        self.assertFalse(direct.exists())
+        self.assertFalse((runtime / 'diagnostics').exists())
+        self.assertTrue(index.read_bytes().startswith(b'paths-only preflight'))
+
     def test_selected_manifest_integrity_mixed_legacy_versions_and_tampering(self):
         # Reuse archive fixtures, never import or start a selected runtime.
         from test_package import PackageTests
@@ -190,6 +223,27 @@ class DoctorTests(unittest.TestCase):
         result = doctor.diagnose(runtime_prefix=runtime_prefix, report_prefix=report_prefix, check_native=False)
         self.assertEqual(result['release_alignment'], 'aligned')
         self.assertEqual(result['components']['monitoring']['state'], 'manifest_verified')
+        self.assertEqual(result['daily_audit']['capability'], 'installed')
+        cache = installed / 'codex_plus/__pycache__'
+        cache.mkdir()
+        artifact = cache / 'context.cpython-314.pyc'
+        artifact.write_bytes(b'cache fixture')
+        drifted = doctor.diagnose(runtime_prefix=runtime_prefix, report_prefix=report_prefix, check_native=False)
+        monitor = drifted['components']['monitoring']
+        self.assertEqual(monitor['state'], 'invalid')
+        self.assertEqual(monitor['declared_version'], package.VERSION)
+        self.assertEqual(monitor['tracked_files'], 'verified')
+        self.assertEqual(monitor['unexpected_inventory'], {'cache_shaped': 1, 'other': 0, 'complete': True})
+        self.assertEqual(drifted['daily_audit']['capability'], 'selected_release_unverified')
+        license_file = installed / 'LICENSE'
+        original = license_file.read_bytes()
+        license_file.write_bytes(b'tampered')
+        tampered = doctor.selected(runtime_prefix, 'runtime.json', 'codex-plus-runtime')
+        self.assertEqual(tampered['tracked_files'], 'invalid')
+        self.assertEqual(tampered['unexpected_inventory'], monitor['unexpected_inventory'])
+        license_file.write_bytes(original)
+        artifact.unlink()
+        cache.rmdir()
         metadata = installed / 'runtime.json'; value = json.loads(metadata.read_text()); value['version'] = 'legacy-preview'
         metadata.write_text(json.dumps(value))
         self.assertEqual(doctor.diagnose(runtime_prefix=runtime_prefix, report_prefix=report_prefix, check_native=False)['release_alignment'], 'mixed')
@@ -203,6 +257,23 @@ class DoctorTests(unittest.TestCase):
         result = doctor.diagnose(run=missing)
         self.assertEqual(result['config_state'], 'unreadable_or_invalid')
         self.assertEqual(result['native']['client_version'], 'unavailable')
+
+    def test_unreadable_inventory_subtree_does_not_pass_strict_verification(self):
+        root = self.root / 'selected'
+        inaccessible = root / 'unreadable'
+        inaccessible.mkdir(parents=True)
+        (root / 'expected').write_bytes(b'fixture')
+        scandir = os.scandir
+
+        def read_directory(path):
+            if path == inaccessible:
+                raise PermissionError('fixture denied')
+            return scandir(path)
+
+        with patch('codex_plus.doctor.os.scandir', side_effect=read_directory):
+            counts, exact = doctor.inventory(root, {'expected'})
+        self.assertFalse(counts['complete'])
+        self.assertFalse(exact)
 
     def test_human_output_keeps_alternate_environment_and_missing_evidence_explicit(self):
         alternate = self.root / 'work'

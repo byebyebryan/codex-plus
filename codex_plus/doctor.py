@@ -9,17 +9,46 @@ from pathlib import Path, PurePosixPath
 import re
 import stat
 import subprocess
-import tomllib
 import uuid
 
 from . import VERSION
-from .context import absolute, describe, resolve
+from .context import absolute, audit_preflight, describe, read_mcp_servers, resolve, server_path_option
 
 
 def bounded(path, maximum=65536):
     if path.is_symlink() or not path.is_file() or path.stat().st_size > maximum:
         raise ValueError('expected a bounded regular file')
     return path.read_bytes()
+
+
+def inventory(root, expected):
+    counts = {'cache_shaped': 0, 'other': 0, 'complete': True}
+    present = set()
+    directories = [root]
+    remaining = 1024
+    while directories:
+        try:
+            with os.scandir(directories.pop()) as entries:
+                for entry in entries:
+                    if not remaining:
+                        return {**counts, 'complete': False}, False
+                    remaining -= 1
+                    path = Path(entry.path)
+                    if entry.is_dir(follow_symlinks=False):
+                        directories.append(path)
+                        continue
+                    relative = path.relative_to(root)
+                    name = relative.as_posix()
+                    if name in expected:
+                        present.add(name)
+                    elif (relative.parent.name == '__pycache__' and path.suffix == '.pyc'
+                          and entry.is_file(follow_symlinks=False)):
+                        counts['cache_shaped'] += 1
+                    else:
+                        counts['other'] += 1
+        except OSError:
+            counts['complete'] = False
+    return counts, present == expected and counts['complete'] and not (counts['cache_shaped'] or counts['other'])
 
 
 def selected(prefix, manifest, name):
@@ -33,32 +62,42 @@ def selected(prefix, manifest, name):
     root = candidate.resolve()
     if name == 'codex-plus-workers' and not (root / manifest).exists():
         return {'state': 'legacy_unversioned', 'prefix': str(prefix), 'selected_path': str(root)}
+    result = {'state': 'invalid', 'prefix': str(prefix), 'selected_path': str(root), 'tracked_files': 'not_checked'}
     try:
         metadata = json.loads(bounded(root / manifest, 256 * 1024))
-        if (metadata.get('schema') != 1 or metadata.get('name') != name
+        if (not isinstance(metadata, dict) or metadata.get('schema') != 1 or metadata.get('name') != name
                 or not isinstance(metadata.get('version'), str)
                 or not re.fullmatch('[0-9a-f]{40}', metadata.get('source_revision', ''))
                 or not isinstance(metadata.get('files'), dict) or not 1 <= len(metadata['files']) <= 200):
             raise ValueError('invalid installed manifest identity/inventory')
-        expected = {manifest}
-        for filename, receipt in metadata['files'].items():
+        result.update(declared_version=metadata['version'], declared_source_revision=metadata['source_revision'])
+        if name == 'codex-plus-runtime':
+            result['daily_audit_declared'] = {
+                'codex_plus/daily_audit.py', 'scripts/codex-plus-diagnostics'
+            } <= metadata['files'].keys()
+        result['tracked_files'] = 'invalid'
+        for filename in metadata['files']:
             parts = PurePosixPath(filename)
             if parts.is_absolute() or '..' in parts.parts or str(parts) != filename or not parts.parts:
                 raise ValueError('unsafe manifest member path')
+        expected = {manifest, *metadata['files']}
+        extras, exact = inventory(root, expected)
+        result['unexpected_inventory'] = extras
+        for filename, receipt in metadata['files'].items():
             member = root / filename
             if any(parent.is_symlink() for parent in (member, *member.parents) if parent != root and parent.is_relative_to(root)):
                 raise ValueError('linked manifest member')
             payload = bounded(member, 2 * 1024 * 1024)
             if receipt != {'sha256': hashlib.sha256(payload).hexdigest(), 'mode': stat.S_IMODE(member.stat().st_mode)}:
                 raise ValueError('installed content/mode differs: ' + filename)
-            expected.add(filename)
-        actual = {path.relative_to(root).as_posix() for path in root.rglob('*') if not path.is_dir() or path.is_symlink()}
-        if actual != expected: raise ValueError('installed inventory differs')
-        return {'state': 'manifest_verified', 'prefix': str(prefix), 'selected_path': str(root),
-                'version': metadata['version'], 'source_revision': metadata['source_revision'],
-                'compatibility': metadata.get('compatibility', {}), 'files': len(metadata['files'])}
+        result['tracked_files'] = 'verified'
+        if not exact:
+            raise ValueError('installed inventory differs')
+        return {**result, 'state': 'manifest_verified', 'version': metadata['version'],
+                'source_revision': metadata['source_revision'], 'compatibility': metadata.get('compatibility', {}),
+                'files': len(metadata['files'])}
     except (OSError, ValueError, KeyError, TypeError) as error:
-        return {'state': 'invalid', 'prefix': str(prefix), 'selected_path': str(root), 'detail': str(error)}
+        return {**result, 'detail': str(error)}
 
 
 def command_version(argv, *, run):
@@ -204,40 +243,39 @@ def _selected_version(components, component):
     return value if isinstance(value, str) else None
 
 
+def selected_components(context, *, runtime_prefix=None, report_prefix=None, worker_prefix=None):
+    return {name: selected(prefix, manifest, identity) for name, prefix, manifest, identity in (
+        ('workers', worker_prefix or context.data_base / 'codex-worker-kit', 'workers.json', 'codex-plus-workers'),
+        ('monitoring', runtime_prefix or context.data_base / 'codex-plus', 'runtime.json', 'codex-plus-runtime'),
+        ('reporting', report_prefix or context.data_base / 'codex-plus-report', 'report.json', 'codex-plus-report'),
+    )}
+
+
 def diagnose(*, runtime_prefix=None, report_prefix=None, worker_prefix=None,
              state_root=None, report_config=None, thread=None, check_native=True,
              run=subprocess.run, client_factory=None):
     context = resolve()
-    config_path = context.home / 'config.toml'
-    try:
-        config = tomllib.loads(bounded(config_path).decode()) if config_path.exists() else {}
-        servers = config.get('mcp_servers', {})
-        if not isinstance(servers, dict) or any(not isinstance(row, dict) for row in servers.values()):
-            raise ValueError('invalid MCP server table')
-        config_state = 'read' if config_path.exists() else 'missing'
-    except (OSError, ValueError, TypeError):
-        servers, config_state = {}, 'unreadable_or_invalid'
-    # Reflect managed command-line path overrides without exposing other arguments.
-    def override(server, flag):
-        arguments = servers.get(server, {}).get('args', [])
-        if isinstance(arguments, list) and flag in arguments:
-            index = arguments.index(flag) + 1
-            if index < len(arguments) and isinstance(arguments[index], str): return arguments[index]
-        return None
+    servers, config_state = mcp = read_mcp_servers(context)
+    audit = audit_preflight(context, state_root, mcp=mcp)
+    if audit.get('reason') == 'invalid_source_selection':
+        config_state = 'unreadable_or_invalid'
     result = {'schema': 1, 'tool_version': VERSION, 'environment': describe(
-        state_root=state_root or override('codex_plus', '--state-root'),
-        report_config=report_config or override('html_report', '--config')),
+        state_root=audit.get('runtime_state_root', state_root),
+        report_config=report_config or server_path_option(servers.get('html_report', {}), '--config')),
         'config_state': config_state, 'mcp_configuration': {
             name: {'configured': name in servers, 'enabled': servers[name].get('enabled', True) if name in servers else False}
             for name in ('codex_plus', 'html_report')},
-        'components': {}, 'loaded_processes_checked': False, 'loaded_mcp': {'state': 'not_checked'},
+        'components': selected_components(context, runtime_prefix=runtime_prefix, report_prefix=report_prefix,
+                                          worker_prefix=worker_prefix),
+        'loaded_processes_checked': False, 'loaded_mcp': {'state': 'not_checked'},
         'integrity_note': 'Manifest consistency is local integrity evidence; compare release checksums for published provenance.',
         'activation_note': 'Selected files and enabled configuration do not prove which release existing MCP processes loaded.'}
-    for name, prefix, manifest, identity in (
-            ('workers', worker_prefix or context.data_base / 'codex-worker-kit', 'workers.json', 'codex-plus-workers'),
-            ('monitoring', runtime_prefix or context.data_base / 'codex-plus', 'runtime.json', 'codex-plus-runtime'),
-            ('reporting', report_prefix or context.data_base / 'codex-plus-report', 'report.json', 'codex-plus-report')):
-        result['components'][name] = selected(prefix, manifest, identity)
+    monitoring = result['components']['monitoring']
+    if monitoring['state'] == 'manifest_verified':
+        capability = 'installed' if monitoring.get('daily_audit_declared') else 'not_in_selected_release'
+    else:
+        capability = 'selected_release_unverified' if monitoring['state'] == 'invalid' else 'not_installed'
+    result['daily_audit'] = {**audit, 'capability': capability}
     identities = {(row['version'], row['source_revision']) for row in result['components'].values() if row['state'] == 'manifest_verified'}
     result['release_alignment'] = 'mixed' if len(identities) > 1 else 'aligned' if identities else 'unknown'
     result['native'] = {'state': 'not_checked'}
@@ -301,8 +339,20 @@ def format_human(result):
         lines.append(f"  {name}: {identity}{human_text(state).replace('_', ' ')}")
         if row.get('source_revision'):
             lines.append('    Source: ' + human_text(row['source_revision']))
+        elif row.get('declared_version'):
+            lines.append('    Declared version: ' + human_text(row['declared_version']))
         lines.append('    Path: ' + human_text(row.get('selected_path', row['prefix'])))
         if row.get('detail'): lines.append('    Detail: ' + human_text(row['detail']))
+        if state == 'invalid':
+            lines.append('    Tracked files: ' + human_text(row.get('tracked_files', 'unknown')).replace('_', ' '))
+            if (extras := row.get('unexpected_inventory')) is not None:
+                lines.append(f"    Unexpected files: {extras['cache_shaped']} Python cache-shaped, "
+                             f"{extras['other']} other" + ('' if extras['complete'] else ' (scan limit reached)'))
+    if (audit := result.get('daily_audit')) is not None:
+        lines.append('Daily audit ' + human_text(audit['capability']).replace('_', ' ')
+                     + ' · evidence paths ' + human_text(audit['state']).replace('_', ' '))
+        for name, state in audit.get('sources', {}).items():
+            lines.append('  ' + human_text(name).replace('_', ' ') + ': ' + human_text(state).replace('_', ' '))
     native = result['native']
     if native.get('state') == 'not_checked':
         lines.append('Native: not checked (--no-native)')

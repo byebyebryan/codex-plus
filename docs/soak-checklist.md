@@ -91,3 +91,58 @@ complete the field soak or reload an existing helper. Successful
 field message handling, configured MCP-source monitoring, authentication recovery
 and longer outages retain their own evidence limits. A reminder whose due and
 expiry window fell between boots is not proof of failure on a running host.
+
+## Private daily-work audit
+
+Select the native Codex home whose work you want to review. Use the installed
+diagnostics command and start with its path preflight. Pick completed start and
+stop times with explicit UTC offsets and a new audit directory under a private
+local parent. Collection reads native evidence, runtime journals, and study
+ledger metadata. It writes the requested local audit bundle.
+
+```sh
+rtk proxy codex-plus-diagnostics audit preflight
+rtk proxy codex-plus-diagnostics audit collect \
+  --start "$audit_start" --stop "$audit_stop" --directory "$audit_directory"
+rtk proxy codex-plus-diagnostics audit sample --directory "$audit_directory"
+```
+
+From a source checkout, use `scripts/codex-plus-daily-audit` with the same
+actions. `codex-plus-doctor --no-native` also shows audit capability and
+evidence path availability. A preflight checks paths. Collection checks
+content, identity and observed coverage within the declared bounds.
+Place `--runtime-state-root` after `audit` and before the action to override the
+monitoring root. The top-level diagnostics `--state-root` still selects the
+private routing ledger directory and goes before `audit` when needed.
+
+`baseline.html` is a self-contained local report. `summary.json` has aggregate
+counts, provenance and coverage. The ordinary panel samples complete user-attributed Codex
+TUI root turns with at most one case per thread. It excludes linked runtime
+callbacks. Unlinked callbacks may remain when journal coverage is incomplete.
+Separate panels sample identified calls and turns with clear scanned coverage
+and no identified call. Panels can overlap. Other tool and CLI paths can remain
+unobserved. Each component has its own call coverage. Runtime receipts and
+routing ledgers have separate denominators. Untimestamped delivery and handling
+fields describe capture time.
+
+For a case, use `request` with its opaque case key before recording
+`label-intent`. Decide whether each component was eligible, ineligible or
+unknown from the request and applicable constraints. Classify qualification
+and study turns separately. `outcome` opens the typed first final after intent
+is recorded. Review follow-through in its native evidence. With
+`label-outcome`, use `unknown` when the effect is unestablished. A useful or
+friction judgment needs attributable evidence. Appropriate non-use also needs
+a supported alternative and reliable evidence for that component. Use
+`audit render` to refresh the aggregates after review.
+
+Keep `case-index.json` private. It contains local evidence pointers, labels and
+sampling metadata. The reviewer can open case evidence for 30 days. Keep the
+aggregate exports as needed. `audit replay` renders a saved `summary.json`
+offline, and `audit verify` checks the rendered HTML against that aggregate.
+They use the frozen aggregate and work with an aggregate-only directory.
+Re-running collection reads the sources available at that time.
+
+The audit measures a completed retrospective window. For a prospective
+comparison, freeze the window and eligibility criteria before review. Record
+capability availability at the time of each eligible decision, observed
+action, and evidence for the outcome. Report unknowns and sample overlap.

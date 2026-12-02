@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import tomllib
 
@@ -38,11 +39,15 @@ class Context:
     def socket(self):
         return self.home / 'app-server-control/app-server-control.sock'
 
-    def state_root(self, explicit=None):
+    @property
+    def default_state_root(self):
         default = self.state_base / 'codex-plus'
         if not self.legacy:
             default = default / 'environments' / self.key
-        return override(explicit, 'CODEX_PLUS_STATE_ROOT', default)
+        return default
+
+    def state_root(self, explicit=None):
+        return override(explicit, 'CODEX_PLUS_STATE_ROOT', self.default_state_root)
 
     def report_config(self, explicit=None):
         default = self.config_base / 'codex-plus'
@@ -62,6 +67,101 @@ def resolve():
                    absolute(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state'),
                    absolute(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config'),
                    absolute(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share'))
+
+
+def read_mcp_servers(context):
+    """Read selected MCP configuration without returning other settings."""
+    path = context.home / 'config.toml'
+    try:
+        if not path.exists() and not path.is_symlink():
+            return {}, 'missing'
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
+            raise ValueError('unsafe MCP configuration')
+        servers = tomllib.loads(path.read_text()).get('mcp_servers', {})
+        if not isinstance(servers, dict) or any(not isinstance(row, dict) for row in servers.values()):
+            raise ValueError('invalid MCP server table')
+    except (OSError, ValueError, TypeError):
+        return {}, 'unreadable_or_invalid'
+    return servers, 'read'
+
+
+def server_path_option(server, flag):
+    arguments = server.get('args', [])
+    if not isinstance(arguments, list):
+        raise ValueError('invalid MCP command arguments')
+    value = None
+    for index, argument in enumerate(arguments):
+        if argument == '--':
+            break
+        if argument == flag:
+            value = arguments[index + 1] if index + 1 < len(arguments) else None
+            if not isinstance(value, str) or not value:
+                raise ValueError('invalid MCP path option')
+        elif isinstance(argument, str) and argument.startswith(flag + '='):
+            value = argument.split('=', 1)[1]
+            if not value:
+                raise ValueError('empty MCP path option')
+    return value
+
+
+def audit_runtime_root(context, explicit=None, *, mcp=None):
+    """Select the audit's monitoring root using the managed MCP contract."""
+    if explicit is not None:
+        return absolute(explicit), 'explicit'
+    servers, config_state = mcp if mcp is not None else read_mcp_servers(context)
+    if config_state == 'unreadable_or_invalid':
+        raise ValueError('cannot resolve runtime state from selected MCP configuration')
+    server = servers.get('codex_plus', {})
+    argument = server_path_option(server, '--state-root')
+    if argument is not None:
+        return absolute(argument), 'mcp_argument'
+    environment = server.get('env', {})
+    if not isinstance(environment, dict):
+        raise ValueError('invalid MCP environment mapping')
+    if 'CODEX_PLUS_STATE_ROOT' in environment:
+        value = environment['CODEX_PLUS_STATE_ROOT']
+        if value == '':
+            return context.default_state_root, 'mcp_home_default'
+        return absolute(value), 'mcp_environment'
+    return context.state_root(), 'environment' if os.environ.get('CODEX_PLUS_STATE_ROOT') else 'home_default'
+
+
+def _audit_path_state(path, *, directory=False):
+    try:
+        info = path.lstat()
+        valid = (stat.S_ISDIR(info.st_mode) and not info.st_mode & 0o077 if directory else
+                 stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o022)
+        if valid and info.st_uid == os.getuid() and path.resolve(strict=True) == path:
+            return 'present'
+    except FileNotFoundError:
+        return 'missing'
+    except (OSError, RuntimeError):
+        pass
+    return 'unsafe_or_unreadable'
+
+
+def audit_preflight(context, explicit=None, routing_root=None, *, mcp=None):
+    """Check evidence paths without opening a journal or requiring a daemon."""
+    try:
+        runtime, selection = audit_runtime_root(context, explicit, mcp=mcp)
+        routing = absolute(routing_root) if routing_root is not None else runtime / 'diagnostics'
+    except (OSError, TypeError, ValueError):
+        return {'state': 'unavailable', 'scope': 'paths_only', 'reason': 'invalid_source_selection'}
+    sources = {
+        'native_index': _audit_path_state(context.home / 'state_5.sqlite'),
+        'runtime_journals': _audit_path_state(runtime, directory=True),
+        'routing_ledgers': _audit_path_state(routing, directory=True),
+    }
+    if sources['native_index'] != 'present':
+        state = 'unavailable'
+    elif (sources['runtime_journals'] != 'present'
+          or sources['routing_ledgers'] == 'unsafe_or_unreadable'):
+        state = 'partial'
+    else:
+        state = 'ready'
+    return {'state': state, 'scope': 'paths_only', 'runtime_selection': selection,
+            'routing_selection': 'explicit' if routing_root is not None else 'runtime_default',
+            'runtime_state_root': str(runtime), 'routing_state_root': str(routing), 'sources': sources}
 
 
 def socket_path(explicit=None):
