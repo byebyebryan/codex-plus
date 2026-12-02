@@ -314,9 +314,10 @@ _ERRORS = (_Gap, OSError, ValueError, TypeError, KeyError, RecursionError, sqlit
 def collect_journals(state_root: Path, *, allowed_threads=None):
     """Return private in-memory journal rows and aggregate-only source coverage.
 
-    allowed_threads filters canonical thread containers before opening anything
-    inside them. A stable selection supersedes every file at its old legacy root.
-    Per-journal limits discard the whole journal. Sibling verified sources survive.
+    allowed_threads may be a set or a predicate; either filters canonical
+    thread containers before opening anything inside them. A stable selection
+    supersedes every file at its old legacy root. Per-journal limits discard
+    the whole journal. Sibling verified sources survive.
     """
     coverage = {'complete': False, 'roots_seen': 0, 'roots_selected': 0,
                 'journals_read': Counter(), 'snapshot_modes': Counter(), 'rows_read': Counter(),
@@ -334,14 +335,31 @@ def collect_journals(state_root: Path, *, allowed_threads=None):
     except _ERRORS as error:
         coverage['gaps'][_gap(error, 'unavailable_root')] += 1
         return journals, coverage
-    allowed = None if allowed_threads is None else set(allowed_threads)
+    allowed = None
+    membership = allowed_threads if callable(allowed_threads) else None
+    if allowed_threads is not None and membership is None:
+        allowed = set(allowed_threads)
     for name in sorted(names):
         try:
             _id(name)
         except ValueError:
             continue
         coverage['roots_seen'] += 1
-        if allowed is not None and name not in allowed:
+        if membership is not None:
+            try:
+                budget.check_time()
+                selected_by_index = membership(name)
+            except _ERRORS as error:
+                reason = _gap(error, 'native_index_lookup_error')
+                if reason not in ('time_limit', 'native_index_lookup_error'):
+                    reason = 'native_index_lookup_error'
+                coverage['gaps'][reason] += 1
+                if reason == 'time_limit':
+                    break
+                continue
+            if not selected_by_index:
+                continue
+        elif allowed is not None and name not in allowed:
             continue
         coverage['roots_selected'] += 1
         thread_root = root / name

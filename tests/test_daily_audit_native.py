@@ -199,7 +199,7 @@ class DailyAuditNativeTests(unittest.TestCase):
             before = fingerprints(self.home)
             before_scratch = set(native._ram_scratch().glob('codex-plus-index-*'))
             result = self.collect()
-            self.assertEqual(result['allowed_threads'], {ROOT, OTHER})
+            self.assertEqual(result['selected_roots'], {ROOT})
             self.assertEqual(result['coverage']['complete_human_turns'], 1)
             self.assertEqual(fingerprints(self.home), before)
             self.assertEqual(set(native._ram_scratch().glob('codex-plus-index-*')), before_scratch)
@@ -219,7 +219,7 @@ class DailyAuditNativeTests(unittest.TestCase):
                     writer.execute('INSERT INTO threads VALUES(?,?,?,0,0,NULL)', (OTHER, '', 'other'))
                     writer.commit()
         with patch.object(native, '_copy_index', side_effect=mutate_once):
-            self.assertEqual(self.collect()['allowed_threads'], {ROOT, OTHER})
+            self.assertEqual(self.collect()['selected_roots'], {ROOT})
         self.assertEqual(len(copies), 2)
         self.assertTrue(all(not path.exists() for path in copies))
         with patch.object(native, 'MAX_INDEX_BYTES', 10), self.assertRaises(ValueError):
@@ -250,28 +250,32 @@ class DailyAuditNativeTests(unittest.TestCase):
         result = self.collect(sample_size=5)
         clear = [p for p in result['sample'].values() if 'no_identified_call' in p['panels']]
         ordinary = [p for p in result['sample'].values() if 'ordinary' in p['panels']]
-        expected = sorted(result['allowed_threads'], key=lambda t: native._priority(b'fixture-key', 'ordinary', t))
+        expected = sorted(result['selected_roots'], key=lambda t: native._priority(b'fixture-key', 'ordinary', t))
         self.assertEqual({p['thread'] for p in ordinary}, set(expected[:5]))
         self.assertEqual(len(clear), 4)
         self.assertTrue(all(not p['calls'] and not p['uncertain_components'] for p in clear))
         self.assertEqual(len({p['thread'] for p in clear}), 4)
 
 
-    def test_frozen_membership_and_known_queued_consumer_exclusion(self):
+    def test_frozen_point_membership_and_known_queued_consumer_exclusion(self):
         queued = rows(item('function_call', namespace='collaboration', name='spawn_agent'))
         ordinary = dump(rows()[1:]).replace(TURN.encode(), OTHER.encode())
         self.rollout.write_bytes(dump(queued) + ordinary)
         with native.native_index(self.home) as db:
-            before = native.native_membership(self.home, database=db)
+            accepted_signature = dict(db.audit_index_signature)
+            self.assertTrue(native.native_thread_member(self.home, ROOT, database=db))
+            self.assertFalse(native.native_thread_member(self.home, OTHER, database=db))
             with closing(sqlite3.connect(self.index)) as writer:
                 writer.execute('INSERT INTO threads VALUES(?,?,?,0,0,NULL)', (OTHER, '', 'other'))
                 writer.commit()
             result = self.collect(exclude_turns={TURN}, database=db)
-            self.assertEqual(before, {ROOT})
-            self.assertEqual(result['allowed_threads'], before)
+            self.assertFalse(native.native_thread_member(self.home, OTHER, database=db))
+            self.assertEqual(result['selected_roots'], {ROOT})
+            self.assertEqual(db.audit_index_signature, accepted_signature)
             with self.assertRaises(ValueError):
-                native.native_membership(self.home / 'other', database=db)
-        self.assertEqual(native.native_membership(self.home), {ROOT, OTHER})
+                native.native_thread_member(self.home / 'other', ROOT, database=db)
+        with native.native_index(self.home) as db:
+            self.assertTrue(native.native_thread_member(self.home, OTHER, database=db))
         self.assertEqual(result['coverage']['excluded_known_consumer_turns'], 1)
         self.assertEqual(result['coverage']['complete_human_turns'], 1)
         self.assertEqual(result['calls'], {'no_identified_component_call': 1})
@@ -280,3 +284,18 @@ class DailyAuditNativeTests(unittest.TestCase):
                             for counts in result['component_calls'].values()))
         self.assertEqual({p['turn'] for p in result['sample'].values()}, {OTHER})
         self.assertEqual(next(iter(result['sample'].values()))['panels'], ['ordinary', 'no_identified_call'])
+
+    def test_off_window_index_population_does_not_hide_current_root(self):
+        with closing(sqlite3.connect(self.index)) as db:
+            db.executemany('INSERT INTO threads VALUES(?,?,?,?,?,NULL)', (
+                (f'00000000-0000-3000-8000-{index:012d}', '', 'codex-tui', START - 100000,
+                 START - 1)
+                for index in range(20_000)
+            ))
+            db.commit()
+        result = self.collect()
+        self.assertEqual(result['selected_roots'], {ROOT})
+        self.assertEqual(result['coverage']['roots_selected'], 1)
+        self.assertEqual(result['coverage']['complete_human_turns'], 1)
+        self.assertEqual(result['coverage'].get('index_membership_truncated', 0), 0)
+        self.assertEqual(result['coverage'].get('unverified_root_membership', 0), 0)

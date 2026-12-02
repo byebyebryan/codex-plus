@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from codex_plus import context, doctor, package
+from codex_plus import context, diagnostics, doctor, package
 from codex_plus.native import RpcError
 from test_peers import A
 
@@ -208,6 +208,132 @@ class DoctorTests(unittest.TestCase):
         self.assertFalse(direct.exists())
         self.assertFalse((runtime / 'diagnostics').exists())
         self.assertTrue(index.read_bytes().startswith(b'paths-only preflight'))
+
+    def test_default_routing_preflight_uses_writer_root_separate_from_mcp_runtime(self):
+        home = self.root / 'audit-home'
+        home.mkdir()
+        (home / 'state_5.sqlite').write_bytes(b'path-only native index fixture')
+        runtime = self.root / 'configured-monitoring-state'
+        runtime.mkdir(mode=0o700)
+        writer_state = self.root / 'normal-writer-state'
+        writer_ledgers = writer_state / 'diagnostics'
+        writer_ledgers.mkdir(parents=True, mode=0o700)
+        (home / 'config.toml').write_text('[mcp_servers.codex_plus]\nargs=['
+            + json.dumps('--state-root=' + str(runtime)) + ']\n'
+            + 'env={CODEX_HOME=' + json.dumps(str(home)) + '}\n')
+
+        with patch.dict(os.environ, {'CODEX_HOME': str(home),
+                                     'CODEX_PLUS_STATE_ROOT': str(writer_state)}):
+            selected = context.resolve()
+            self.assertEqual(context.routing_ledger_root(selected), writer_ledgers)
+            self.assertEqual(diagnostics.Ledger().root, writer_ledgers)
+            self.assertEqual(diagnostics.AstraStudy().base, writer_ledgers)
+
+            preflight = context.audit_preflight(selected)
+            self.assertEqual(preflight['state'], 'ready')
+            self.assertEqual(preflight['scope'], 'paths_only')
+            self.assertEqual(preflight['runtime_state_root'], str(runtime))
+            self.assertEqual(preflight['routing_state_root'], str(writer_ledgers))
+            self.assertEqual(preflight['routing_selection'], 'diagnostics_default')
+            self.assertEqual(preflight['sources']['routing_ledgers'], 'present')
+
+            result = doctor.diagnose(check_native=False)
+            self.assertEqual(result['environment']['state_root'], str(runtime))
+            self.assertEqual(result['daily_audit'], {**preflight, 'capability': 'not_installed'})
+            self.assertFalse(result['loaded_processes_checked'])
+            self.assertEqual(result['loaded_mcp']['state'], 'not_checked')
+
+    def test_preflight_uses_configured_mcp_home_and_xdg_default_like_the_child(self):
+        child_home = self.root / 'child-user'
+        home = child_home / '.codex'
+        home.mkdir(parents=True)
+        (home / 'state_5.sqlite').write_bytes(b'path-only native index fixture')
+        shell_base = self.root / 'shell-state-base'
+        mcp_base = self.root / 'mcp-state-base'
+        environment = {'CODEX_HOME': str(home), 'XDG_STATE_HOME': str(shell_base),
+                       'CODEX_PLUS_STATE_ROOT': str(self.root / 'stale-runtime')}
+        variants = (
+            {'CODEX_HOME': str(home), 'XDG_STATE_HOME': str(mcp_base), 'CODEX_PLUS_STATE_ROOT': ''},
+            {'HOME': '', 'CODEX_HOME': str(home), 'XDG_STATE_HOME': str(mcp_base), 'CODEX_PLUS_STATE_ROOT': ''},
+            {'HOME': str(child_home), 'CODEX_HOME': '', 'XDG_STATE_HOME': '', 'CODEX_PLUS_STATE_ROOT': ''},
+            {'HOME': str(child_home), 'CODEX_HOME': '', 'XDG_STATE_HOME': '~/mcp-state',
+             'CODEX_PLUS_STATE_ROOT': ''},
+        )
+        with patch.dict(os.environ, environment):
+            selected = context.resolve()
+            writer_root = context.routing_ledger_root(selected)
+            for child_env in variants:
+                with self.subTest(child_env=child_env):
+                    (home / 'config.toml').write_text('[mcp_servers.codex_plus.env]\n'
+                        + ''.join(f'{key} = {json.dumps(value)}\n' for key, value in child_env.items()))
+                    with patch.dict(os.environ, child_env):
+                        actual_child = context.resolve()
+                        self.assertEqual(actual_child.home, home)
+                        monitoring_root = actual_child.state_root()
+                    monitoring_root.mkdir(parents=True, mode=0o700, exist_ok=True)
+                    self.assertEqual(context.audit_runtime_root(selected), (monitoring_root, 'mcp_home_default'))
+                    preflight = context.audit_preflight(selected)
+                    self.assertEqual(preflight['state'], 'ready')
+                    self.assertEqual(preflight['runtime_state_root'], str(monitoring_root))
+                    self.assertEqual(preflight['routing_state_root'], str(writer_root))
+
+    def test_foreign_or_empty_mcp_codex_home_fails_closed_and_explicit_runtime_bypasses_config(self):
+        home = self.root / 'selected-home'
+        home.mkdir()
+        (home / 'state_5.sqlite').write_bytes(b'path-only native index fixture')
+        foreign = self.root / 'foreign-home'
+        foreign.mkdir()
+        runtime = self.root / 'configured-runtime'
+        runtime.mkdir(mode=0o700)
+        writer_state = self.root / 'writer-state'
+        config = home / 'config.toml'
+
+        with patch.dict(os.environ, {'CODEX_HOME': str(home),
+                                     'CODEX_PLUS_STATE_ROOT': str(writer_state)}):
+            selected = context.resolve()
+            for configured_home in (str(foreign), ''):
+                with self.subTest(configured_home=configured_home):
+                    config.write_text('[mcp_servers.codex_plus]\nenv={CODEX_HOME='
+                        + json.dumps(configured_home) + ', CODEX_PLUS_STATE_ROOT='
+                        + json.dumps(str(runtime)) + '}\n')
+                    with self.assertRaisesRegex(ValueError, 'Codex home differs'):
+                        context.audit_runtime_root(selected)
+                    preflight = context.audit_preflight(selected)
+                    self.assertEqual(preflight['state'], 'unavailable')
+                    self.assertEqual(preflight['scope'], 'paths_only')
+                    self.assertEqual(preflight['reason'], 'mcp_home_mismatch')
+                    self.assertNotIn('runtime_state_root', preflight)
+
+            # An explicit runtime root intentionally bypasses MCP selection,
+            # while the independent routing root still follows the writer.
+            explicit = context.audit_preflight(selected, runtime)
+            self.assertEqual(explicit['runtime_selection'], 'explicit')
+            self.assertEqual(explicit['runtime_state_root'], str(runtime))
+            self.assertEqual(explicit['routing_state_root'], str(writer_state / 'diagnostics'))
+            self.assertEqual(context.audit_runtime_root(selected, runtime), (runtime, 'explicit'))
+
+            config.write_text('[mcp_servers.codex_plus]\nenv={CODEX_HOME='
+                + json.dumps(str(foreign)) + ', CODEX_PLUS_STATE_ROOT='
+                + json.dumps(str(runtime)) + '}\n')
+            result = doctor.diagnose(check_native=False)
+            self.assertEqual(result['daily_audit']['state'], 'unavailable')
+            self.assertEqual(result['daily_audit']['reason'], 'mcp_home_mismatch')
+            self.assertEqual(result['daily_audit']['scope'], 'paths_only')
+            self.assertFalse(result['loaded_processes_checked'])
+            self.assertEqual(result['loaded_mcp']['state'], 'not_checked')
+
+    def test_empty_mcp_state_override_still_selects_codex_home_default(self):
+        home = self.root / 'selected-home'
+        home.mkdir()
+        state_override = self.root / 'shell-state'
+        with patch.dict(os.environ, {'CODEX_HOME': str(home),
+                                     'CODEX_PLUS_STATE_ROOT': str(state_override)}):
+            selected = context.resolve()
+            (home / 'config.toml').write_text(
+                '[mcp_servers.codex_plus]\nenv={CODEX_HOME=' + json.dumps(str(home))
+                + ', CODEX_PLUS_STATE_ROOT=""}\n')
+            self.assertEqual(context.audit_runtime_root(selected),
+                             (selected.default_state_root, 'mcp_home_default'))
 
     def test_selected_manifest_integrity_mixed_legacy_versions_and_tampering(self):
         # Reuse archive fixtures, never import or start a selected runtime.

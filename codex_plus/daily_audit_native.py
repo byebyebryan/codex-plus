@@ -22,7 +22,6 @@ MAX_INDEX_BYTES = 128 * 1024 * 1024
 MAX_REVIEW_BYTES = 128 * 1024
 MAX_REQUEST_RECORDS = 32
 MAX_ROOTS = 256
-MAX_INDEX_THREADS = 20000
 MAX_FILE_BYTES = 16 * 1024 * 1024
 MAX_SCAN_BYTES = 256 * 1024 * 1024
 WATCH_CALLS = {"watch_start", "watch_renew", "watch_recover", "wake_schedule"}
@@ -200,6 +199,10 @@ def native_index(home):
                 uri += "&immutable=1"
             with closing(sqlite3.connect(uri, uri=True, timeout=0.25, factory=_NativeIndex)) as db:
                 db.audit_home = home
+                # Retain the accepted source signature on the exact snapshot
+                # connection. Callers can fingerprint it after this context
+                # closes without re-statting a potentially newer live index.
+                db.audit_index_signature = dict(before)
                 # Bound SQLite work without charging time spent reading other
                 # evidence between queries against this already frozen index.
                 remaining_steps = 8000
@@ -429,15 +432,12 @@ def _index_context(home, database):
     return nullcontext(database)
 
 
-def _membership(db):
-    members = db.execute("SELECT id FROM threads ORDER BY id LIMIT ?", (MAX_INDEX_THREADS + 1,)).fetchall()
-    return {row[0] for row in members[:MAX_INDEX_THREADS] if native_id(row[0])}, len(members) > MAX_INDEX_THREADS
-
-
-def native_membership(home, *, database=None):
-    """Bound journal scope to native thread IDs in the selected home."""
+def native_thread_member(home, thread, *, database):
+    """Check one canonical thread ID against the selected frozen native index."""
+    if not native_id(thread):
+        return False
     with _index_context(home, database) as db:
-        return _membership(db)[0]
+        return db.execute("SELECT 1 FROM threads WHERE id=? LIMIT 1", (thread,)).fetchone() is not None
 
 
 def audit_native(home, start, stop, key, *, sample_size=12, max_bytes=MAX_SCAN_BYTES,
@@ -451,7 +451,6 @@ def audit_native(home, start, stop, key, *, sample_size=12, max_bytes=MAX_SCAN_B
     if any(not native_id(turn) for turn in excluded):
         raise ValueError("excluded consumer turn IDs must be canonical native identities")
     with _index_context(home, database) as db:
-        allowed, truncated = _membership(db)
         roots = db.execute(
             """SELECT t.id, t.rollout_path
                FROM threads AS t
@@ -461,11 +460,10 @@ def audit_native(home, start, stop, key, *, sample_size=12, max_bytes=MAX_SCAN_B
                ORDER BY t.updated_at DESC, t.id LIMIT ?""",
             (stop, start, MAX_ROOTS + 1),
         ).fetchall()
-    if truncated:
-        coverage["index_membership_truncated"] += 1
     if len(roots) > MAX_ROOTS:
         coverage["root_window_truncated"] += 1
     coverage["roots_selected"] = min(len(roots), MAX_ROOTS)
+    selected_roots = {thread for thread, _ in roots[:MAX_ROOTS] if native_id(thread)}
     calls = Counter()
     component_calls = {name: dict.fromkeys(COMPONENT_CALL_STATES, 0) for name in CALL_COMPONENTS}
     best = {panel: {} for panel in ("ordinary", "observed_watches", "observed_peers",
@@ -475,8 +473,8 @@ def audit_native(home, start, stop, key, *, sample_size=12, max_bytes=MAX_SCAN_B
         if remaining <= 0:
             coverage["overall_byte_budget_reached"] += 1
             break
-        if thread not in allowed:
-            coverage["unverified_root_membership"] += 1
+        if not native_id(thread):
+            coverage["unreadable_roots"] += 1
             continue
         try:
             with open_source(home, raw, thread) as (stream, info):
@@ -532,7 +530,7 @@ def audit_native(home, start, stop, key, *, sample_size=12, max_bytes=MAX_SCAN_B
             entry["panels"].append(panel)
     coverage["sampled_distinct_turns"] = len(sample)
     return {"coverage": dict(coverage), "calls": dict(calls), "component_calls": component_calls,
-            "sample": sample, "allowed_threads": allowed}
+            "sample": sample, "selected_roots": selected_roots}
 
 
 def read_case(home, pointer, *, outcome=False):

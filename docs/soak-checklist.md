@@ -112,8 +112,11 @@ actions. `codex-plus-doctor --no-native` also shows audit capability and
 evidence path availability. A preflight checks paths. Collection checks
 content, identity and observed coverage within the declared bounds.
 Place `--runtime-state-root` after `audit` and before the action to override the
-monitoring root. The top-level diagnostics `--state-root` still selects the
-private routing ledger directory and goes before `audit` when needed.
+monitoring root. Without that override, collection rejects an MCP configuration
+for another Codex home. The routing ledger directory follows the normal
+diagnostics writer, including when the monitor uses a separate root. The
+top-level diagnostics `--state-root` selects an explicit ledger directory and
+goes before `audit` when needed.
 
 `baseline.html` is a self-contained local report. `summary.json` has aggregate
 counts, provenance and coverage. The ordinary panel samples complete user-attributed Codex
@@ -140,6 +143,8 @@ sampling metadata. The reviewer can open case evidence for 30 days. Keep the
 aggregate exports as needed. `audit replay` renders a saved `summary.json`
 offline, and `audit verify` checks the rendered HTML against that aggregate.
 They use the frozen aggregate and work with an aggregate-only directory.
+Legacy v1 bundles support frozen replay and verification. Case-based review
+requires a v2 bundle with a matching run identity.
 Re-running collection reads the sources available at that time.
 
 The audit measures a completed retrospective window. For a prospective

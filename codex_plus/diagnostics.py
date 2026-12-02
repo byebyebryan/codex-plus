@@ -15,7 +15,7 @@ import tempfile
 import uuid
 
 from . import VERSION
-from .context import absolute, primary_selection, resolve
+from .context import absolute, primary_selection, resolve, routing_ledger_root
 from .diagnostic_source import MAX_THREADS, NativeRecords, identity, start_time, terminal_turn_ids, turns
 from .worker_models import family_for_model
 
@@ -126,7 +126,7 @@ class Ledger:
     def __init__(self, root=None, home=None):
         self.context = resolve()
         self.home = Path(home).resolve() if home else self.context.home
-        self.root = absolute(root) if root else self.context.state_root() / 'diagnostics'
+        self.root = absolute(root) if root else routing_ledger_root(self.context)
 
     def read(self):
         if not self.root.exists() and not self.root.is_symlink():

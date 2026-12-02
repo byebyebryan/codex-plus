@@ -3,12 +3,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
 import uuid
 
 from codex_plus import daily_audit_journals as reader
+from codex_plus import daily_audit_native as native
 from codex_plus import owner_recovery as owners
 from codex_plus.store import Store
 
@@ -216,6 +218,57 @@ class DailyAuditJournalTests(unittest.TestCase):
         self.assertFalse(coverage['complete'])
         self.assertNotIn(A, json.dumps(coverage))
         self.assertNotIn(B, json.dumps(coverage))
+
+    def test_callable_index_membership_uses_same_frozen_snapshot_and_skips_foreign_roots(self):
+        self.seed().close()
+        native_home = self.root / 'native-home'
+        native_home.mkdir(mode=0o700)
+        index = native_home / 'state_5.sqlite'
+        with closing(sqlite3.connect(index)) as db:
+            db.executescript('''
+                CREATE TABLE threads(id TEXT PRIMARY KEY, rollout_path TEXT, originator TEXT,
+                    created_at INT, updated_at INT, attached_thread_parent_id TEXT);
+                CREATE TABLE thread_spawn_edges(child_thread_id TEXT,parent_thread_id TEXT);
+            ''')
+            db.execute('INSERT INTO threads VALUES(?,?,?,?,?,NULL)', (A, '', 'codex-tui', 1, 2))
+            db.commit()
+        outside = self.root / 'outside'
+        outside.mkdir(mode=0o700)
+        write_json(outside / 'binding.json', binding(B))
+        (self.root / B).symlink_to(outside, target_is_directory=True)
+
+        with native.native_index(native_home) as snapshot:
+            with closing(sqlite3.connect(index)) as writer:
+                writer.execute('INSERT INTO threads VALUES(?,?,?,?,?,NULL)', (B, '', 'codex-tui', 1, 2))
+                writer.commit()
+            predicate = lambda thread: native.native_thread_member(
+                native_home, thread, database=snapshot)
+            journals, coverage = reader.collect_journals(self.root, allowed_threads=predicate)
+
+        self.assertTrue(coverage['complete'], coverage)
+        self.assertEqual(coverage['roots_seen'], 2)
+        self.assertEqual(coverage['roots_selected'], 1)
+        self.assertEqual([journal['thread_id'] for journal in journals], [A])
+        self.assertEqual(coverage['gaps'], {})
+
+    def test_callable_membership_sqlite_and_time_bounds_are_coverage_gaps(self):
+        self.seed().close()
+
+        def sqlite_failure(_thread):
+            raise sqlite3.OperationalError('private SQLite detail')
+
+        journals, coverage = reader.collect_journals(self.root, allowed_threads=sqlite_failure)
+        self.assertFalse(journals)
+        self.assertFalse(coverage['complete'])
+        self.assertEqual(coverage['gaps'], {'native_index_lookup_error': 1})
+
+        def timed_out(_thread):
+            raise reader._Gap('time_limit')
+
+        journals, coverage = reader.collect_journals(self.root, allowed_threads=timed_out)
+        self.assertFalse(journals)
+        self.assertFalse(coverage['complete'])
+        self.assertEqual(coverage['gaps'], {'time_limit': 1})
 
     def test_legacy_schema_optional_tables_and_missing_database(self):
         store = Store(self.state)

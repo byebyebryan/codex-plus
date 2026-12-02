@@ -56,7 +56,8 @@ class PackageTests(unittest.TestCase):
         self.assertIn('peer_send', package.mcp_config(prefix, allow_peer_send=True)['tools'])
 
     def test_relocated_audit_collects_and_replays_without_source_or_live_daemon(self):
-        from test_daily_audit_native import DailyAuditNativeTests
+        from codex_plus.diagnostics import atomic_private_json
+        from test_daily_audit_native import DailyAuditNativeTests, ROOT, STAMP, TURN
 
         native = DailyAuditNativeTests()
         native.setUp()
@@ -70,18 +71,30 @@ class PackageTests(unittest.TestCase):
         package.activate(prefix, self.metadata['source_revision'])
         diagnostics = prefix / 'current/scripts/codex-plus-diagnostics'
         env = {'HOME': str(self.root / 'unused-home'), 'CODEX_HOME': str(native.home),
-               'PATH': '/unavailable', 'PYTHONPATH': '', 'PYTHONDONTWRITEBYTECODE': '1'}
+               'XDG_STATE_HOME': str(self.root / 'writer-state'), 'PATH': '/unavailable',
+               'PYTHONPATH': '', 'PYTHONDONTWRITEBYTECODE': '1'}
 
         def run(*args, environment=env):
             return json.loads(subprocess.check_output([sys.executable, '-B', str(diagnostics), *args],
                 text=True, cwd=self.root, env=environment, timeout=10))
 
-        self.assertEqual(run('audit', 'preflight')['runtime_state_root'], str(runtime))
+        study = run('start')
+        ledger, = (self.root / 'writer-state').glob('codex-plus/environments/*/diagnostics')
+        study['episodes']['fixture'] = {
+            'lineage': ROOT, 'thread_id': ROOT, 'start_turn': TURN, 'native_start_time': STAMP,
+            'enrolled_at': STAMP, 'assignments': [], 'outcome': None,
+        }
+        atomic_private_json(ledger, 'study.json', study)
+        self.assertEqual(run('status')['goals'], 1)
+        preflight = run('audit', 'preflight')
+        self.assertEqual(preflight['runtime_state_root'], str(runtime))
+        self.assertEqual(preflight['routing_state_root'], str(ledger))
         audit = self.root / 'collected'
         run('audit', 'collect', '--directory', str(audit), '--start', '2026-11-20T00:00:00+00:00',
             '--stop', '2026-11-21T00:00:00+00:00')
         summary = json.loads((audit / 'summary.json').read_text())
         self.assertEqual(summary['native']['component_calls']['peers']['no_identified_call'], 1)
+        self.assertEqual(summary['components']['routing']['groups']['sol_single_policy']['units_in_window'], 1)
         frozen = self.root / 'aggregate only'
         frozen.mkdir(mode=0o700)
         shutil.copy2(audit / 'summary.json', frozen)
@@ -91,6 +104,17 @@ class PackageTests(unittest.TestCase):
         run('audit', 'verify', '--directory', str(frozen), environment=offline)
         self.assertFalse((frozen / 'case-index.json').exists())
         self.assertFalse((runtime / 'diagnostics').exists())
+        (native.home / 'config.toml').write_text('[mcp_servers.codex_plus]\nenv={CODEX_HOME='
+                                                + json.dumps(str(self.root / 'foreign')) + '}\n')
+        refused_preflight = run('audit', 'preflight')
+        self.assertEqual(refused_preflight['state'], 'unavailable')
+        self.assertEqual(refused_preflight['reason'], 'mcp_home_mismatch')
+        refused = self.root / 'refused'
+        result = subprocess.run([sys.executable, '-B', str(diagnostics), 'audit', 'collect', '--directory',
+            str(refused), '--start', '2026-11-20T00:00:00+00:00', '--stop', '2026-11-21T00:00:00+00:00'],
+            text=True, cwd=self.root, env=env, timeout=10, capture_output=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(refused.exists())
 
     def test_checksum_content_and_link_attacks_are_rejected_before_installation(self):
         archive = self.archive()

@@ -14,7 +14,7 @@ JOURNAL_FIELDS = frozenset({
     "time_limit", "journal_byte_limit", "total_byte_limit", "unsafe_file", "ram_snapshot_unavailable",
     "incomplete_sidecars", "invalid_archive", "invalid_journal", "changed_during_read", "unsupported_schema",
     "journal_row_limit", "total_row_limit", "journal_limit", "unsafe_root", "directory_entry_limit",
-    "invalid_lineage", "missing_file", "unavailable_root",
+    "invalid_lineage", "missing_file", "unavailable_root", "native_index_lookup_error",
 })
 MONITORING_FIELDS = frozenset((*COVERAGE_KEYS, *PEER_METRICS, *WATCH_METRICS,
                               *PEER_GROUP_NAMES, *WATCH_GROUP_NAMES, *MONITORING_BREAKDOWN_FIELDS))

@@ -17,11 +17,11 @@ import sys
 import tempfile
 
 from . import VERSION
-from .context import absolute, audit_runtime_root, resolve
+from .context import absolute, audit_runtime_root, resolve, routing_ledger_root
 from .daily_audit_native import (
     CALL_COMPONENTS, COMPONENT_CALL_STATES, NATIVE_COVERAGE_KEYS as _NATIVE_COVERAGE_KEYS,
-    MAX_FILE_BYTES, MAX_INDEX_BYTES, MAX_INDEX_THREADS, MAX_ROOTS, MAX_SCAN_BYTES,
-    audit_native, native_index, native_membership, read_case, when,
+    MAX_FILE_BYTES, MAX_INDEX_BYTES, MAX_ROOTS, MAX_SCAN_BYTES,
+    audit_native, native_index, native_thread_member, read_case, when,
 )
 from .diagnostics import atomic_private_json, check_private_directory, private_directory_write, private_file
 
@@ -166,31 +166,13 @@ def _effective_bounds(samples):
     return {
         "native": {"sample_size": samples, "max_scan_bytes": MAX_SCAN_BYTES,
                    "max_roots": MAX_ROOTS, "max_file_bytes": MAX_FILE_BYTES,
-                   "max_index_bytes": MAX_INDEX_BYTES, "max_index_threads": MAX_INDEX_THREADS},
+                   "max_index_bytes": MAX_INDEX_BYTES},
         "journals": {"max_seconds": MAX_SECONDS, "max_directory_entries": MAX_DIRECTORY_ENTRIES,
                      "max_journals": MAX_JOURNALS, "max_journal_bytes": MAX_JOURNAL_BYTES,
                      "max_total_bytes": MAX_TOTAL_BYTES, "max_journal_rows": MAX_JOURNAL_ROWS,
                      "max_total_rows": MAX_TOTAL_ROWS},
         "audit": {"max_serialized_bytes": STATE_BOUND, "case_pointer_retention_days": 30},
     }
-
-
-def _source_signature(path):
-    """Private stat identity only; no path or file content leaves this function."""
-    rows = []
-    for suffix in ("", "-wal", "-shm", "-journal"):
-        source = Path(str(path) + suffix)
-        try:
-            info = source.lstat()
-        except FileNotFoundError:
-            rows.append([suffix, None])
-            continue
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            rows.append([suffix, "unsafe"])
-            continue
-        rows.append([suffix, [info.st_dev, info.st_ino, info.st_size,
-                              info.st_mtime_ns, info.st_ctime_ns]])
-    return rows
 
 
 def _journal_selection(journals):
@@ -212,7 +194,7 @@ def _journal_selection(journals):
 def _native_selection(native):
     sample = native.get("sample", {})
     return {
-        "allowed_threads": sorted(native.get("allowed_threads", ())),
+        "selected_roots": sorted(native.get("selected_roots", ())),
         "sample": {key: {
             field: pointer.get(field) for field in (
                 "thread", "turn", "header_digest", "file_identity", "request_offsets",
@@ -329,7 +311,7 @@ def _check_review(value):
 
 _BOUND_KEYS = {
     "native": {"sample_size", "max_scan_bytes", "max_roots", "max_file_bytes",
-               "max_index_bytes", "max_index_threads"},
+               "max_index_bytes"},
     "journals": {"max_seconds", "max_directory_entries", "max_journals",
                  "max_journal_bytes", "max_total_bytes", "max_journal_rows", "max_total_rows"},
     "audit": {"max_serialized_bytes", "case_pointer_retention_days"},
@@ -397,7 +379,7 @@ def _check_provenance(value):
         methods = ({"selected_codex_home", "legacy_unknown"} if name == "native" else
                    {"explicit", "mcp_argument", "mcp_environment", "mcp_home_default",
                     "environment", "home_default",
-                    "runtime_default", "legacy_unknown"})
+                    "runtime_default", "diagnostics_default", "legacy_unknown"})
         if row["selection_method"] not in methods:
             raise ValueError("aggregate source selection method is invalid")
 
@@ -408,7 +390,8 @@ def _check_provenance(value):
     if bounds:
         for group, keys in _BOUND_KEYS.items():
             values = bounds.get(group)
-            if not isinstance(values, dict) or set(values) != keys:
+            compatible = (keys, keys | {"max_index_threads"}) if group == "native" else (keys,)
+            if not isinstance(values, dict) or set(values) not in compatible:
                 raise ValueError("aggregate effective bounds are incomplete")
             if any(type(count) is not int or count < 1 for count in values.values()):
                 raise ValueError("aggregate effective bounds are invalid")
@@ -611,12 +594,13 @@ def collect(directory, context, start, stop, *, samples=8, clock=None,
     if directory.parent.resolve(strict=True) != directory.parent:
         raise ValueError("audit directory parent must exist without symlinks")
     runtime_root, runtime_selection = audit_runtime_root(context, runtime_state_root)
-    route_root = absolute(routing_root) if routing_root is not None else runtime_root / "diagnostics"
-    route_selection = "explicit" if routing_root is not None else "runtime_default"
+    route_root = routing_ledger_root(context, routing_root)
+    route_selection = "explicit" if routing_root is not None else "diagnostics_default"
     bounds = _effective_bounds(samples)
     with native_index(context.home) as database:
-        allowed_threads = native_membership(context.home, database=database)
-        journals, journal_coverage = collect_journals(runtime_root, allowed_threads=allowed_threads)
+        index_signature = database.audit_index_signature
+        journals, journal_coverage = collect_journals(
+            runtime_root, allowed_threads=lambda thread: native_thread_member(context.home, thread, database=database))
         monitoring = audit_monitoring(journals, _utc(start), _utc(stop))
         native = audit_native(context.home, start, stop, seed, sample_size=samples,
                               exclude_turns=monitoring["consumer_turns"], database=database)
@@ -644,7 +628,7 @@ def collect(directory, context, start, stop, *, samples=8, clock=None,
     baseline["components"]["routing"] = _project(routing, ROUTING_FIELDS)
     source_fingerprints = {
         "native_index": _opaque_fingerprint(seed, {
-            "index_files": _source_signature(Path(context.home) / "state_5.sqlite"),
+            "index_files": index_signature,
             "selection": _native_selection(native),
         }),
         "runtime_journals": _opaque_fingerprint(seed, _journal_selection(journals)),
@@ -663,7 +647,7 @@ def collect(directory, context, start, stop, *, samples=8, clock=None,
             "effective_bounds": bounds,
             "source_selection_fingerprints": source_fingerprints,
             "fingerprint_scope": {
-                "native_index": "index stat, bounded thread membership, and sampled native pointers",
+                "native_index": "accepted index snapshot identity, bounded root selection, and sampled native pointers",
                 "runtime_journals": "selected thread/epoch membership and bounded projected rows",
                 "routing_ledgers": "bounded aggregate projection and linked turn identities",
             },
@@ -697,21 +681,13 @@ def _read(directory, name):
 
 
 def _check_run_binding(directory, state, *, baseline=None):
-    if state.get("schema") == SCHEMA:
-        baseline = baseline if baseline is not None else _read(directory, "baseline.json")
-        if (baseline.get("schema") != SCHEMA or not isinstance(state.get("run_id"), str)
-                or state["run_id"] != baseline.get("run_id")):
-            raise ValueError("private case index belongs to another audit run")
-        return True
-    if state.get("schema") != LEGACY_SCHEMA:
-        raise ValueError("unrecognized private case index")
-    try:
-        baseline = baseline if baseline is not None else _read(directory, "baseline.json")
-    except FileNotFoundError:
-        return False
-    if baseline.get("schema") != LEGACY_SCHEMA:
-        raise ValueError("legacy case index cannot be joined to a versioned aggregate")
-    return False
+    if state.get("schema") == LEGACY_SCHEMA:
+        raise ValueError("legacy case index has no verified run binding; replay its frozen summary")
+    baseline = baseline if baseline is not None else _read(directory, "baseline.json")
+    run_id = state.get("run_id")
+    if (baseline.get("schema") != SCHEMA or not isinstance(run_id, str)
+            or not RUN_ID_RE.fullmatch(run_id) or run_id != baseline.get("run_id")):
+        raise ValueError("private case index belongs to another audit run")
 
 
 def _check_case(state, key, home):
@@ -858,18 +834,17 @@ def _write_html(directory, html):
 def render(directory, *, aggregate_only=False):
     from .daily_audit_report import render_html
 
-    if aggregate_only:
-        summary = _validate_aggregate(_read(directory, "summary.json"), require_review=True)
-        _write_html(directory, render_html(summary))
-        return summary
-    with private_directory_write(directory, lambda: check_private_directory(directory),
-                                 lambda: _read(directory, "case-index.json")) as state:
-        baseline_source = _read(directory, "baseline.json")
-        baseline = _validate_aggregate(baseline_source)
-        _check_run_binding(directory, state, baseline=baseline_source)
-        baseline["review"] = review_summary(state)
-        summary = _validate_aggregate(baseline, require_review=True)
-        atomic_private_json(directory, "summary.json", summary, max_bytes=STATE_BOUND)
+    check_private_directory(directory, "audit output")
+    with private_directory_write(directory, lambda: check_private_directory(directory), lambda: None):
+        if aggregate_only:
+            summary = _validate_aggregate(_read(directory, "summary.json"), require_review=True)
+        else:
+            state = _read(directory, "case-index.json")
+            baseline = _read(directory, "baseline.json")
+            _check_run_binding(directory, state, baseline=baseline)
+            baseline["review"] = review_summary(state)
+            summary = _validate_aggregate(baseline, require_review=True)
+            atomic_private_json(directory, "summary.json", summary, max_bytes=STATE_BOUND)
         _write_html(directory, render_html(summary))
     return summary
 

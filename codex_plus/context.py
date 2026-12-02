@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import os
@@ -10,6 +10,10 @@ from pathlib import Path
 import stat
 import subprocess
 import tomllib
+
+
+class MCPHomeMismatch(ValueError):
+    """Configured MCP process selects a different native Codex home."""
 
 
 def absolute(value):
@@ -69,6 +73,11 @@ def resolve():
                    absolute(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share'))
 
 
+def routing_ledger_root(context, explicit=None):
+    """Select the normal routing-ledger writer root, independent of monitoring config."""
+    return absolute(explicit) if explicit is not None else context.state_root() / 'diagnostics'
+
+
 def read_mcp_servers(context):
     """Read selected MCP configuration without returning other settings."""
     path = context.home / 'config.toml'
@@ -104,6 +113,13 @@ def server_path_option(server, flag):
     return value
 
 
+def _mcp_path(value, user_home):
+    path = Path(value)
+    if path.parts[:1] == ('~',):
+        path = user_home.joinpath(*path.parts[1:])
+    return absolute(path)
+
+
 def audit_runtime_root(context, explicit=None, *, mcp=None):
     """Select the audit's monitoring root using the managed MCP contract."""
     if explicit is not None:
@@ -112,18 +128,39 @@ def audit_runtime_root(context, explicit=None, *, mcp=None):
     if config_state == 'unreadable_or_invalid':
         raise ValueError('cannot resolve runtime state from selected MCP configuration')
     server = servers.get('codex_plus', {})
-    argument = server_path_option(server, '--state-root')
-    if argument is not None:
-        return absolute(argument), 'mcp_argument'
     environment = server.get('env', {})
     if not isinstance(environment, dict):
         raise ValueError('invalid MCP environment mapping')
-    if 'CODEX_PLUS_STATE_ROOT' in environment:
-        value = environment['CODEX_PLUS_STATE_ROOT']
-        if value == '':
-            return context.default_state_root, 'mcp_home_default'
-        return absolute(value), 'mcp_environment'
-    return context.state_root(), 'environment' if os.environ.get('CODEX_PLUS_STATE_ROOT') else 'home_default'
+    for variable in ('HOME', 'CODEX_HOME', 'XDG_STATE_HOME', 'CODEX_PLUS_STATE_ROOT'):
+        if variable in environment and not isinstance(environment[variable], str):
+            raise ValueError('invalid MCP path environment value')
+    # On POSIX, Path.home() expands an explicitly empty HOME to '/'.
+    user_home = Path(environment['HOME'] or '/') if 'HOME' in environment else Path.home()
+    if not user_home.is_absolute():
+        raise ValueError('MCP HOME must be absolute')
+    default_home = (user_home / '.codex').resolve()
+    if 'CODEX_HOME' in environment or 'HOME' in environment:
+        configured_home = environment.get('CODEX_HOME', os.environ.get('CODEX_HOME'))
+        mcp_home = _mcp_path(configured_home, user_home).resolve() if configured_home else default_home
+        if mcp_home != context.home:
+            raise MCPHomeMismatch('configured MCP Codex home differs from selected home')
+    argument = server_path_option(server, '--state-root')
+    if argument is not None:
+        return _mcp_path(argument, user_home), 'mcp_argument'
+    value = environment.get('CODEX_PLUS_STATE_ROOT')
+    if value:
+        return _mcp_path(value, user_home), 'mcp_environment'
+    inherited = os.environ.get('CODEX_PLUS_STATE_ROOT')
+    if value is None and inherited:
+        return _mcp_path(inherited, user_home), 'environment'
+    if 'HOME' in environment or 'XDG_STATE_HOME' in environment:
+        state_base = environment.get('XDG_STATE_HOME', os.environ.get('XDG_STATE_HOME'))
+        child = replace(context, state_base=_mcp_path(state_base or user_home / '.local/state', user_home),
+                        legacy=context.home == default_home)
+        return child.default_state_root, 'mcp_home_default'
+    if value == '':
+        return context.default_state_root, 'mcp_home_default'
+    return context.state_root(), 'home_default'
 
 
 def _audit_path_state(path, *, directory=False):
@@ -144,7 +181,9 @@ def audit_preflight(context, explicit=None, routing_root=None, *, mcp=None):
     """Check evidence paths without opening a journal or requiring a daemon."""
     try:
         runtime, selection = audit_runtime_root(context, explicit, mcp=mcp)
-        routing = absolute(routing_root) if routing_root is not None else runtime / 'diagnostics'
+        routing = routing_ledger_root(context, routing_root)
+    except MCPHomeMismatch:
+        return {'state': 'unavailable', 'scope': 'paths_only', 'reason': 'mcp_home_mismatch'}
     except (OSError, TypeError, ValueError):
         return {'state': 'unavailable', 'scope': 'paths_only', 'reason': 'invalid_source_selection'}
     sources = {
@@ -160,7 +199,7 @@ def audit_preflight(context, explicit=None, routing_root=None, *, mcp=None):
     else:
         state = 'ready'
     return {'state': state, 'scope': 'paths_only', 'runtime_selection': selection,
-            'routing_selection': 'explicit' if routing_root is not None else 'runtime_default',
+            'routing_selection': 'explicit' if routing_root is not None else 'diagnostics_default',
             'runtime_state_root': str(runtime), 'routing_state_root': str(routing), 'sources': sources}
 
 

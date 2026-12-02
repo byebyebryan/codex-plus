@@ -73,6 +73,21 @@ class DiagnosticTests(unittest.TestCase):
         self.ledger.start()
         return self.ledger.enroll('parent-a', routing_not_started=True)['episode']
 
+    def test_ledger_and_astra_defaults_use_the_normal_routing_writer_root(self):
+        state_root = self.base / 'writer-state'
+        explicit_root = self.base / 'explicit-ledger'
+        with patch.dict(os.environ, {'CODEX_HOME': str(self.home),
+                                     'CODEX_PLUS_STATE_ROOT': str(state_root)}):
+            selected = d.resolve()
+            expected = d.routing_ledger_root(selected)
+            self.assertEqual(expected, state_root / 'diagnostics')
+            self.assertEqual(d.Ledger(home=self.home).root, expected)
+            astra = d.AstraStudy(home=self.home)
+            self.assertEqual(astra.base, expected)
+            self.assertEqual(astra.root, expected / 'astra-study')
+            self.assertEqual(d.Ledger(explicit_root, self.home).root, explicit_root)
+            self.assertEqual(d.AstraStudy(explicit_root, self.home).base, explicit_root)
+
     def test_opt_out_is_read_only_and_start_is_bounded_private_and_not_replaceable(self):
         self.assertFalse(self.ledger.status()['configured'])
         self.assertFalse(self.ledger.enroll('parent-a', if_open=True)['enrolled'])
