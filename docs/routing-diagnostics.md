@@ -5,6 +5,7 @@ start with the usage for that run. For a longer look at how delegation works
 in everyday use, you can opt into a private study in one Codex home.
 
 - **[One run](#current-run-usage)** shows the tokens observed so far and which workers the records cover.
+- **[A completed window](#retrospective-daily-work-audit)** reviews recorded watches, wakeups, peer handoffs and worker routing.
 - **[With Astra as primary](#astra-primary-daily-study)** compare ordinary tasks with and without permission to delegate to Sol.
 - **[With Sol as primary](#start-and-enroll)** follow up to eight goals over seven days to see what Sol handles itself and what it assigns to Luna. This study observes one policy, so it can’t measure savings against an alternative.
 
@@ -24,6 +25,42 @@ turn start and no further activity in the errored turn. A retryable error
 keeps its turn open. A goal resumed under a new native root may
 span more work than this snapshot. Cached input is included in input tokens.
 The counts are native usage observations, with billing outside their scope.
+
+## Retrospective daily-work audit
+
+Preview.35 adds `codex-plus-diagnostics audit` to the monitoring archive.
+Select the Codex home you want to review. Pick a completed window with explicit
+UTC offsets and a new audit directory under a private local parent.
+
+```sh
+codex-plus-diagnostics audit preflight
+codex-plus-diagnostics audit collect \
+  --start "$audit_start" --stop "$audit_stop" --directory "$audit_directory"
+codex-plus-diagnostics audit sample --directory "$audit_directory"
+```
+
+`codex-plus-doctor --no-native` shows the installed audit capability and
+evidence paths. Preflight checks paths. Collection reads the native index,
+monitoring journals and available routing ledgers within scan limits. The
+monitoring path follows the configured MCP environment. Routing follows the
+diagnostics writer. Use `--runtime-state-root PATH` after `audit` and before its
+action for an explicit monitoring root, or put the global `--state-root PATH`
+before `audit` to select an explicit routing ledger directory.
+
+The audit writes `summary.json` and `baseline.html` locally. Keep
+`case-index.json` private. It holds case pointers, review labels and sampling
+metadata. Use `audit request` and `audit label-intent` before opening the
+outcome for a case. Use `audit render` after recording review labels.
+
+```sh
+codex-plus-diagnostics audit replay --directory "$audit_directory"
+codex-plus-diagnostics audit verify --directory "$audit_directory"
+```
+
+Replay rebuilds HTML from a saved summary, including legacy v1 aggregates.
+Verification compares the HTML with that summary offline. The audit reports
+observed use and gaps in evidence. Queued delivery, acknowledgment and completed
+work are separate observations. Missing attribution leaves use unresolved.
 
 ## Astra-primary daily study
 
