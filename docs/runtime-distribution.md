@@ -17,8 +17,9 @@ need field evidence.
 ## One Codex Plus release
 
 [v0.1.0-preview.36](https://github.com/byebyebryan/codex-plus/releases/tag/v0.1.0-preview.36)
-adds [private daily-work audits](routing-diagnostics.md#retrospective-daily-work-audit)
-to the diagnostics CLI and audit preflight to doctor.
+adds the [report delivery audit](routing-diagnostics.md#retrospective-report-delivery-audit)
+to the diagnostics CLI. The [private daily-work audit](routing-diagnostics.md#retrospective-daily-work-audit)
+and its doctor preflight remain available.
 Workers, monitoring and reporting share one version, source commit, tag and
 release. You can install each archive separately. Each component keeps its
 own configuration, data and processes.
@@ -77,7 +78,9 @@ long-operation acceptance remain separate from local fixture results.
 
 ## Current managed state
 
-Managed source selects workers, monitoring and reporting **preview.30**
+The following evidence describes the preview.30 coordinated rollout.
+
+Managed source selected workers, monitoring and reporting **preview.30**
 from `33de05c` through published chezmoi pins `ac06fb7`.
 
 | Target | Installed selection | Runtime evidence |

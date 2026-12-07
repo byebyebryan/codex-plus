@@ -34,7 +34,9 @@ components you need in the [setup guide](docs/getting-started.md).
 
 **v0.1.0-preview.36** includes seven worker workflows, four current roles,
 and a [private daily-work audit](docs/routing-diagnostics.md#retrospective-daily-work-audit)
-for watches, wakeups, peer handoffs and worker routing.
+for watches, wakeups, peer handoffs and worker routing. The
+[report delivery audit](docs/routing-diagnostics.md#retrospective-report-delivery-audit)
+reconciles browser links with native publisher receipts.
 
 Preview.30 keeps a continuing goal in its original routing study when the primary
 changes, recovers usage after failed turns, and checks native execution evidence
@@ -140,7 +142,8 @@ separate homes and daemons; native `--profile` alone does not separate state.
 See [multiple environments](docs/environments.md) for portable defaults and the
 existing explicit Snap paths.
 
-Managed configuration selects **v0.1.0-preview.30** for workers, monitoring and
+The following evidence describes the preview.30 coordinated rollout.
+Managed configuration selected **v0.1.0-preview.30** for workers, monitoring and
 reporting. Snap (default and Work) and Starship verified their installed worker
 files. Fresh MCP processes on both hosts returned 17 monitoring tools and four
 reporting tools. Carbon was offline during rollout. Its last verified release

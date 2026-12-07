@@ -58,8 +58,8 @@ An observation supplies data, not permission to repair a workload or start a tas
 
 Codex Plus `v0.1.0-preview.36` unifies workers, monitoring and reporting under one
 version, source commit and release. Optional archives retain each component's
-dependencies and configuration. Managed source selects preview.30 artifacts
-from `33de05c`. Snap and Starship verified the rollout. Carbon's deployment
+dependencies and configuration. Managed source selected preview.30 artifacts
+for the coordinated release rollout from `33de05c`. Snap and Starship verified the rollout. Carbon's deployment
 is pending. Snap's default and Work environments retain separate native homes.
 See the [delivery receipt](reliability-packaging-results.md#preview30-worker-workflow-fixes).
 Changing the selected release updates the files available to the next process.
