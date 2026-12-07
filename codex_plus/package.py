@@ -41,10 +41,13 @@ PREVIEW_TWENTYTWO_FILES = (*PREVIEW_NINETEEN_FILES, 'codex_plus/diagnostic_recor
                  'scripts/codex-plus-diagnostics')
 PREVIEW_THIRTYFOUR_FILES = (*PREVIEW_TWENTYTWO_FILES, 'codex_plus/worker_models.py',
                             'scripts/codex-plus-workers')
-RUNTIME_FILES = (*PREVIEW_THIRTYFOUR_FILES, 'codex_plus/daily_audit.py',
+PREVIEW_THIRTYFIVE_FILES = (*PREVIEW_THIRTYFOUR_FILES, 'codex_plus/daily_audit.py',
                  'codex_plus/daily_audit_journals.py', 'codex_plus/daily_audit_metrics.py',
                  'codex_plus/daily_audit_monitoring.py', 'codex_plus/daily_audit_native.py',
                  'codex_plus/daily_audit_report.py', 'codex_plus/daily_audit_routing.py')
+RUNTIME_FILES = (*PREVIEW_THIRTYFIVE_FILES, 'codex_plus/report_audit.py',
+                 'codex_plus/report_audit_source.py', 'codex_plus/report_delivery.py',
+                 'codex_plus/report_history.py')
 COMPATIBILITY = {'os': 'linux', 'python': '>=3.11', 'codex': '0.162.1',
                  'rtk': 'required', 'transport': 'existing local Unix daemon'}
 SCOPED_CONTROLS = ('watch_start', 'watch_cancel', 'watch_renew', 'watch_recover',
@@ -80,6 +83,8 @@ def manifest(files, source_revision):
 def version_files(version):
     if version == VERSION:
         return RUNTIME_FILES
+    if version == '0.1.0-preview.35':
+        return PREVIEW_THIRTYFIVE_FILES
     if version in tuple('0.1.0-preview.' + str(number) for number in range(24, 35)):
         return PREVIEW_THIRTYFOUR_FILES
     if version in ('0.1.0-preview.22', '0.1.0-preview.23'):

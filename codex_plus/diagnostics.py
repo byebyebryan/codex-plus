@@ -1049,12 +1049,14 @@ def current_usage(worker_paths):
 
 
 def main(argv=None):
-    from . import daily_audit
+    from . import daily_audit, report_audit
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--state-root', type=Path, help='Private diagnostics directory; not a native home')
     sub = parser.add_subparsers(dest='command', required=True)
     daily_audit.configure_parser(sub.add_parser('audit', help='Inspect recorded daily work in a completed window'))
+    reports = sub.add_parser('report-audit', help='Reconcile report handoffs in a completed window')
+    report_audit.configure_parser(reports)
     for name in ('start', 'status', 'close'):
         sub.add_parser(name)
     sub.add_parser('allow-model-upgrades', help='Record versions per episode in an existing study; preserve history and bounds')
@@ -1105,6 +1107,8 @@ def main(argv=None):
                             help='Record the final outcome, including unresolved; this does not imply success')
     astra_commands.add_parser('close', help='Close new assignments and start the two-day follow-up window')
     args = parser.parse_args(argv)
+    if args.command == 'report-audit':
+        return report_audit.run(args, reports)
     if args.command == 'audit':
         return daily_audit.run(args, routing_root=args.state_root)
     try:

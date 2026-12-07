@@ -32,7 +32,7 @@ components you need in the [setup guide](docs/getting-started.md).
 
 ## Current status
 
-**v0.1.0-preview.35** includes seven worker workflows, four current roles,
+**v0.1.0-preview.36** includes seven worker workflows, four current roles,
 and a [private daily-work audit](docs/routing-diagnostics.md#retrospective-daily-work-audit)
 for watches, wakeups, peer handoffs and worker routing.
 

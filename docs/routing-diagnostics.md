@@ -62,6 +62,30 @@ Verification compares the HTML with that summary offline. The audit reports
 observed use and gaps in evidence. Queued delivery, acknowledgment and completed
 work are separate observations. Missing attribution leaves use unresolved.
 
+## Retrospective report delivery audit
+
+Preview.36 adds `codex-plus-diagnostics report-audit` to the monitoring
+archive. It reads completed user turns from the selected native history and
+prints aggregate JSON. Set your window using ISO 8601 times with UTC offsets.
+
+```sh
+codex-plus-diagnostics report-audit --start "$audit_start" --stop "$audit_stop"
+```
+
+The audit checks exact readable links in the first final answer. It reconciles
+structured native publisher receipts with rollout evidence and records
+when the two sources overlap. Qualifying shell output and references to
+earlier receipts in the same thread have their own provenance. Coverage
+counts identify missing projections, incomplete scans and ambiguous evidence.
+Use `--home` to select another native environment explicitly and
+`--policy REVISION=FILE` to match a recorded browser-report preference
+section against a local copy.
+
+The output contains aggregate counts without prompts, URLs or native IDs.
+Save it with the selected window for offline comparison. The receipt
+describes publisher delivery at the time. Browser clicks and current HTTP
+availability require their own observations.
+
 ## Astra-primary daily study
 
 Preview.28 can compare two policies on ordinary work. Arm A permits Astra
