@@ -62,6 +62,40 @@ Verification compares the HTML with that summary offline. The audit reports
 observed use and gaps in evidence. Queued delivery, acknowledgment and completed
 work are separate observations. Missing attribution leaves use unresolved.
 
+### Daily status and private receipt explanations
+
+The source preview adds two read-only views to the daily-work audit. Use the
+checkout command until those views are available in your installed runtime.
+
+```sh
+scripts/codex-plus-diagnostics audit status --directory "$audit_directory"
+scripts/codex-plus-diagnostics audit status --directory "$audit_directory" --format json
+scripts/codex-plus-diagnostics audit explain --directory "$audit_directory"
+scripts/codex-plus-diagnostics audit explain --directory "$audit_directory" "$receipt_key"
+```
+
+The status view reads the saved aggregate. It shows recorded watch and peer
+counts, identified and unresolved native calls, study counts, and the bounded
+direct-worker census when available. A completed child turn still needs
+separate review evidence to establish acceptance. Captures with no observed
+receipt activity and captures with incomplete evidence have distinct statuses.
+
+Receipt explanations use a bounded sample in the private case index. Use the
+original Codex home for inspection. A receipt key identifies one watch, wake, or
+peer episode in that capture. The explanation gives the stages supported by
+the journal, their timestamps when known, and where evidence ends. The
+intent-first review flow continues to use its own case keys.
+
+Older aggregate captures remain readable. New captures record when each source
+read finished and which limits applied. Untimed fields describe the state
+recorded in the snapshot at capture.
+
+For active WAL history, the worker census uses an owner-only detached snapshot.
+A filesystem that supports copy-on-write cloning can hold the working copy in a
+temporary directory on the same volume. An interrupt that prevents cleanup can
+leave that private directory behind. The bounded fallback on other filesystems
+may report history as unavailable.
+
 ## Retrospective report delivery audit
 
 Preview.36 adds `codex-plus-diagnostics report-audit` to the monitoring

@@ -1,11 +1,12 @@
 from datetime import datetime, timezone
+from copy import deepcopy
 import hashlib
 from pathlib import Path
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from codex_plus.daily_audit_monitoring import audit_monitoring
+from codex_plus.daily_audit_monitoring import audit_monitoring, validate_receipt_traces
 
 
 START = datetime.fromtimestamp(1000, timezone.utc)
@@ -356,6 +357,181 @@ class DailyAuditMonitoringTests(unittest.TestCase):
         self.assertEqual(result["peers"]["groups"]["request"]["registrations_in_window"], 0)
         self.assertEqual(coverage["unmatched_recipient_events"], 3)
         self.assertEqual(coverage["unmatched_recipient_jobs"], 3)
+
+    def test_private_receipt_traces_explain_timing_without_changing_aggregates(self):
+        chain_parent = job("private-chain-parent", "watch", 900, 1600, intent="replaced",
+                           root_id="private-chain", source_state="stopped")
+        chain_child = job("private-chain-child", "watch", 1600, 1980,
+                          parent_id="private-chain-parent", root_id="private-chain",
+                          source_state="running")
+        chain_emission = event("private-late-emission", "private-chain-child",
+                               "source", 2001)
+        renewal = {"parent_id": "private-chain-parent", "new_id": "private-chain-child",
+                   "created": 1590, "state": "done"}
+        carry = job("private-carry", "watch", 900, 1800, root_id="private-carry-root",
+                    source_state="running")
+        quiet = job("private-quiet", "watch", 1300, 1900, source_state="running")
+        wake = job("private-wake", "wake", 1400, 1900, due=1500)
+        unbound = job("private-unbound", "watch", 1700, 1950,
+                      root_id="private-unbound-root", source_state="running")
+        unbound_event = event("private-unbound-event", "private-unbound", "source", 1750)
+
+        request = job("private-request", "message", 1700, 1950, message_kind="request",
+                      sender_binding=SENDER)
+        request_event = event("private-request-event", "private-request", "message", 1750,
+                              turn_id="private-request-turn", turn_outcome=None,
+                              acknowledged=1)
+        foreign_job = job("private-foreign-job", "message", 1750, 1950,
+                          message_kind="request", sender_binding=ROLLED)
+        foreign_event = event("private-foreign-event", "private-foreign-job", "message", 1760,
+                              turn_id="private-foreign-turn", acknowledged=1)
+        sender_refs = [
+            {"kind": "message", "identity": "private-request-event", "binding": RECIPIENT},
+            {"kind": "message", "identity": "private-foreign-event", "binding": OTHER_RECIPIENT},
+        ]
+        projected = [
+            journal("watch-thread", SENDER, jobs=[chain_parent, chain_child, carry, quiet, wake],
+                    events=[chain_emission], renewals=[renewal]),
+            journal("unbound-watch-thread", None, jobs=[unbound], events=[unbound_event]),
+            journal(SENDER_THREAD, SENDER, refs=sender_refs),
+            journal(RECIPIENT_THREAD, RECIPIENT, jobs=[request], events=[request_event],
+                    responses=[{"event_id": "private-request-event",
+                                "turn_id": "private-request-turn", "outcome": "accepted"}]),
+            journal(RECIPIENT_THREAD, RECIPIENT, "archive", jobs=[request],
+                    events=[request_event],
+                    responses=[{"event_id": "private-request-event",
+                                "turn_id": "private-request-turn", "outcome": "accepted"}]),
+            journal("foreign-recipient-thread", OTHER_RECIPIENT,
+                    jobs=[foreign_job], events=[foreign_event]),
+            journal(SENDER_THREAD, SENDER, "archive", refs=sender_refs),
+        ]
+
+        aggregate = audit_monitoring(projected, START, STOP)
+        self.assertNotIn("receipt_traces", aggregate)
+        traced_result = audit_monitoring(projected, START, STOP, trace_key=b"private-fixture-seed")
+        traces = traced_result.pop("receipt_traces")
+        self.assertEqual(traced_result, aggregate)
+
+        watches = traces["watches"]
+        peers = traces["peers"]
+        self.assertEqual(watches["eligible"], 5)
+        self.assertEqual(peers["eligible"], 1)
+        self.assertEqual(len(watches["cases"]), 5)
+        self.assertEqual(len(peers["cases"]), 1)
+        self.assertEqual({case["cohort"] for case in watches["cases"]}, {"in_window", "carry_in"})
+        self.assertIn("quiet_interval_unknown", {case["last_reason"] for case in watches["cases"]})
+        self.assertIn("emission_outside_window", {case["last_reason"] for case in watches["cases"]})
+        self.assertIn("owner_binding_unavailable", {case["last_reason"] for case in watches["cases"]})
+        carry_case = next(case for case in watches["cases"] if case["cohort"] == "carry_in")
+        self.assertTrue(any(stage["name"] == "registration" and stage["reason"] == "carry_in"
+                            and stage["when"] == 900.0 for stage in carry_case["stages"]))
+        chain_case = next(case for case in watches["cases"] if any(
+            stage["name"] == "renewal" for stage in case["stages"]
+        ))
+        self.assertTrue(any(stage["name"] == "emission"
+                            and stage["reason"] == "observed_after_cutoff"
+                            and stage["when"] == 2001.0 for stage in chain_case["stages"]))
+        self.assertTrue(any(stage["name"] == "renewal" and stage["reason"] == "done"
+                            and stage["when"] == 1590.0 for stage in chain_case["stages"]))
+        unbound_case = next(case for case in watches["cases"]
+                            if case["last_reason"] == "owner_binding_unavailable")
+        self.assertEqual({stage["name"] for stage in unbound_case["stages"]}, {"registration"})
+        quiet_case = next(case for case in watches["cases"]
+                          if case["last_reason"] == "quiet_interval_unknown")
+        self.assertTrue(any(stage["name"] == "source_status" and stage["reason"] == "running"
+                            and stage["when"] is None for stage in quiet_case["stages"]))
+        wake_case = next(case for case in watches["cases"] if case["kind"] == "wake")
+        self.assertEqual(wake_case["last_reason"], "wake_due_without_observed_event")
+        self.assertTrue(any(stage["name"] == "due" and stage["when"] == 1500.0
+                            for stage in wake_case["stages"]))
+
+        peer_case = peers["cases"][0]
+        self.assertEqual(peer_case["kind"], "request")
+        self.assertEqual(peer_case["last_reason"], "response_accepted_followthrough_unknown")
+        self.assertTrue(any(stage["name"] == "response" and stage["reason"] == "accepted"
+                            and stage["when"] is None for stage in peer_case["stages"]))
+        self.assertEqual(peers["last_dated"], {"name": "message_event", "when": 1750.0})
+        self.assertEqual(watches["last_dated"], {"name": "registration", "when": 1600.0})
+        for component in ("watches", "peers"):
+            for case in traces[component]["cases"]:
+                self.assertRegex(case["key"], r"^[0-9a-f]{24}$")
+        self.assertEqual(validate_receipt_traces(traces), traces)
+
+        limited_a = audit_monitoring(projected, START, STOP, trace_key="private-fixture-seed",
+                                    trace_limit=1)["receipt_traces"]
+        limited_b = audit_monitoring(projected, START, STOP, trace_key="private-fixture-seed",
+                                    trace_limit=1)["receipt_traces"]
+        self.assertEqual(limited_a, limited_b)
+        self.assertEqual(limited_a["watches"]["eligible"], 5)
+        self.assertEqual(limited_a["peers"]["eligible"], 1)
+        self.assertEqual(len(limited_a["watches"]["cases"]), 1)
+        self.assertEqual(len(limited_a["peers"]["cases"]), 1)
+        self.assertEqual(limited_a["watches"]["last_dated"], watches["last_dated"])
+        self.assertEqual(validate_receipt_traces(limited_a, trace_limit=1), limited_a)
+
+        invalid = deepcopy(traces)
+        invalid["watches"]["cases"][0]["kind"] = "request"
+        with self.assertRaises(ValueError):
+            validate_receipt_traces(invalid)
+        invalid = deepcopy(traces)
+        invalid["peers"]["cases"][0]["stages"][0]["when"] = float("nan")
+        with self.assertRaises(ValueError):
+            validate_receipt_traces(invalid)
+        invalid = deepcopy(traces)
+        invalid["peers"]["last_dated"]["url"] = "https://private.invalid"
+        with self.assertRaises(ValueError):
+            validate_receipt_traces(invalid)
+
+    def test_event_hmacs_keep_multi_emission_states_grouped(self):
+        watch = job("multi-event-watch", "watch", 1100, 1900, source_state="running")
+        completed = event("completed-emission", "multi-event-watch", "source", 1200,
+                          delivery="native_queued", start_state="started",
+                          turn_id="completed-turn", turn_outcome="completed",
+                          acknowledged=1, withdraw_state="consumed")
+        pending = event("pending-emission", "multi-event-watch", "source", 1300,
+                        delivery="pending", start_state="pending", turn_id=None,
+                        turn_outcome=None, acknowledged=0, withdraw_state="none")
+        projected = [journal("multi-event-thread", SENDER, jobs=[watch],
+                             events=[completed, pending])]
+        traces = audit_monitoring(
+            projected, START, STOP, trace_key=b"multi-event-fixture",
+        )["receipt_traces"]
+        case = traces["watches"]["cases"][0]
+        grouped = {}
+        for stage in case["stages"]:
+            token = stage.get("event")
+            if token is not None:
+                grouped.setdefault(token, {})[stage["name"]] = stage["reason"]
+        self.assertEqual(len(grouped), 2)
+        states = list(grouped.values())
+        completed_state = next(state for state in states
+                               if state.get("delivery") == "native_queued")
+        pending_state = next(state for state in states if state.get("delivery") == "pending")
+        self.assertEqual(completed_state["turn"], "completed")
+        self.assertEqual(completed_state["start"], "started")
+        self.assertEqual(completed_state["acknowledgement"], "acknowledged")
+        self.assertEqual(pending_state["turn"], "not_linked")
+        self.assertEqual(pending_state["start"], "pending")
+        self.assertEqual(pending_state["acknowledgement"], "unacknowledged")
+        self.assertTrue(all(len(token) == 24 and all(char in "0123456789abcdef" for char in token)
+                            for token in grouped))
+        self.assertNotIn("completed-emission", repr(traces))
+        self.assertNotIn("pending-emission", repr(traces))
+        self.assertEqual(validate_receipt_traces(traces), traces)
+
+    def test_private_trace_missing_thread_keeps_coverage_without_unpack_failure(self):
+        missing_thread = journal(None, SENDER, jobs=[
+            job("missing-thread-watch", "watch", 1300, 1900),
+        ])
+        aggregate = audit_monitoring([missing_thread], START, STOP)
+        traced = audit_monitoring([missing_thread], START, STOP,
+                                  trace_key=b"missing-thread-fixture")
+        traces = traced.pop("receipt_traces")
+        self.assertEqual(traced, aggregate)
+        self.assertEqual(traces["watches"]["eligible"], 0)
+        self.assertEqual(traces["watches"]["cases"], [])
+        self.assertIsNone(traces["watches"]["last_dated"])
+        self.assertEqual(validate_receipt_traces(traces), traces)
 
 
 if __name__ == "__main__":

@@ -17,9 +17,11 @@ from unittest.mock import patch
 import unittest
 
 from codex_plus.daily_audit import (
-    _native_selection, _opaque_fingerprint, _project, check_case, collect, configure_parser, label, replay, review_summary,
-    render, run, sample_status, verify,
+    _native_selection, _opaque_fingerprint, _project, check_case, collect, configure_parser, explain, label,
+    replay, review_summary, render, run, sample_status, status, verify,
 )
+from codex_plus.daily_audit_monitoring import audit_monitoring
+from codex_plus.daily_audit_routing import _empty_worker_census
 from codex_plus.diagnostics import atomic_private_json
 
 
@@ -100,11 +102,36 @@ class DailyAuditTests(unittest.TestCase):
         }
         monitoring = {name: {"coverage": {}, "groups": {}} for name in ("watches", "peers")}
         monitoring["consumer_turns"] = {"exact-callback-turn"}
+        receipt_key = "4" * 24
+        receipt_case = {
+            "key": receipt_key, "kind": "watch", "cohort": "in_window",
+            "stages": [{"name": "registration", "reason": "in_window", "when": 1893456000}],
+            "last_reason": "quiet_interval_unknown",
+        }
+        latest = {"name": "registration", "when": 1893456000}
+        monitoring["receipt_traces"] = {
+            "watches": {"eligible": 1, "cases": [receipt_case], "last_dated": latest},
+            "peers": {"eligible": 0, "cases": [], "last_dated": None},
+        }
+        workers = _empty_worker_census()
         routing = {"coverage": {"sol_study_present": 1}, "groups": {},
                    "linked_turns": {("private-thread", "private-turn")}}
         start = datetime(2030, 1, 1, tzinfo=timezone.utc)
         stop = start + timedelta(days=1)
         seed = b"f" * 32
+        created = start.timestamp()
+        peer_projection = audit_monitoring([
+            {"thread_id": "sender", "binding": "a" * 64, "lineage": "selected", "refs": [
+                {"kind": "message", "identity": "message-event", "binding": "b" * 64},
+            ]},
+            {"thread_id": "recipient", "binding": "b" * 64, "lineage": "selected",
+             "jobs": [{"id": "message-job", "kind": "message", "message_kind": "request", "created": created,
+                       "expires": created + 300, "intent": "active", "sender_binding": "a" * 64}],
+             "events": [{"id": "message-event", "job_id": "message-job", "kind": "message",
+                         "created": created + 20, "expires": created + 300, "delivery": "native_queued",
+                         "start_state": "pending", "acknowledged": 0, "withdraw_state": "none"}]},
+        ], start, stop, trace_key=seed)
+        monitoring["receipt_traces"]["peers"] = peer_projection["receipt_traces"]["peers"]
         with (
             patch("codex_plus.daily_audit.native_index") as native_index,
             patch("codex_plus.daily_audit.native_thread_member", return_value=True) as membership,
@@ -113,6 +140,7 @@ class DailyAuditTests(unittest.TestCase):
             patch("codex_plus.daily_audit_journals.collect_journals",
                   side_effect=lambda root, *, allowed_threads: ([], {}) if allowed_threads("selected") else None) as journals,
             patch("codex_plus.daily_audit_monitoring.audit_monitoring", return_value=monitoring),
+            patch("codex_plus.daily_audit_routing.audit_workers", return_value=workers) as census,
             patch("codex_plus.daily_audit_routing.audit_routing", return_value=routing) as ledger,
         ):
             database = native_index.return_value.__enter__.return_value
@@ -121,6 +149,8 @@ class DailyAuditTests(unittest.TestCase):
                              _seed=seed)
             replayed = collect(self.root / "audit-copy", context, start.timestamp(), stop.timestamp(),
                                clock=stop, _seed=seed)
+        census.assert_called_with(self.home, start, stop, database=database, study_turns=routing["linked_turns"])
+        self.assertEqual(census.call_count, 2)
         ledger.assert_called_with(self.home, writer_root / "diagnostics", start, stop)
         self.assertEqual(ledger.call_count, 2)
         self.assertEqual(journals.call_args.args, (state_root,))
@@ -133,6 +163,8 @@ class DailyAuditTests(unittest.TestCase):
         aggregate_text = (output / "summary.json").read_text()
         private_state = json.loads((output / "case-index.json").read_text())
         self.assertNotIn("private-thread", aggregate_text)
+        self.assertNotIn(receipt_key, aggregate_text)
+        self.assertNotIn(receipt_key, (output / "baseline.html").read_text())
         self.assertEqual(private_state["run_id"], result["run_id"])
         self.assertEqual(private_state["sampling"]["seed"], base64.b64encode(seed).decode())
         self.assertTrue(all(len(value) == 64 for value in private_state["sampling"]["source_selection_fingerprints"].values()))
@@ -147,21 +179,64 @@ class DailyAuditTests(unittest.TestCase):
         self.assertEqual(private_state["sampling"]["source_selection_fingerprints"],
                          replay_state["sampling"]["source_selection_fingerprints"])
         self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o700)
-        verify(output)
+        self.assertEqual(verify(output)["schema"], 3)
+        view = status(output)
+        self.assertEqual(view["worker_census"], workers)
+        self.assertEqual(view["receipt_explanations"]["watches"]["last_dated"], latest)
+        self.assertEqual(view["read_bounds"]["receipt_explanations"]["cases_per_component"], 8)
+        self.assertEqual(set(view["source_read_at"].values()), {stop.isoformat()})
+        explanations = explain(output, self.home)
+        self.assertEqual(explanations["components"]["peers"]["retained"], 1)
+        self.assertEqual(view["receipt_explanations"]["peers"]["last_dated"],
+                         {"name": "message_event", "when": created + 20})
+        self.assertEqual(explanations["components"]["watches"]["cases"][0]["key"], receipt_key)
+        self.assertEqual(explain(output, self.home, receipt_key)["case"], receipt_case)
+        with self.assertRaisesRegex(ValueError, "unknown receipt"):
+            explain(output, self.home, "0" * 24)
+        with self.assertRaisesRegex(ValueError, "original Codex home"):
+            explain(output, self.home / "other")
         old_v2 = json.loads(aggregate_text)
+        old_v2["schema"] = 2
+        old_v2.pop("observations")
         old_v2["provenance"]["effective_bounds"]["native"]["max_index_threads"] = 20_000
         old_v2["provenance"]["sources"]["routing_ledgers"]["selection_method"] = "runtime_default"
         old_aggregate = self.root / "old-v2"
         old_aggregate.mkdir(mode=0o700)
         atomic_private_json(old_aggregate, "summary.json", old_v2)
         replay(old_aggregate)
-        verify(old_aggregate)
+        self.assertEqual(verify(old_aggregate)["schema"], 2)
+        self.assertIsNone(status(old_aggregate)["worker_census"])
+        self.assertEqual(explain(old_aggregate, self.home)["state"], "unavailable")
+        old_v2["journals"]["complete"] = True
+        peers = old_v2["components"]["peers"]
+        for kind in ("information", "request", "unknown"):
+            peers["groups"][kind] = {"registrations_in_window": 0, "carry_in_registrations": 0}
+        atomic_private_json(old_aggregate, "summary.json", old_v2)
+        self.assertEqual(status(old_aggregate)["receipt_activity"]["peers"], "no_recorded_receipt_activity")
+        peers["coverage"]["unmatched_refs"] = 1
+        atomic_private_json(old_aggregate, "summary.json", old_v2)
+        self.assertEqual(status(old_aggregate)["receipt_activity"]["peers"], "incomplete_receipt_coverage")
+        peers["groups"]["unknown"]["registrations_in_window"] = 1
+        atomic_private_json(old_aggregate, "summary.json", old_v2)
+        self.assertEqual(status(old_aggregate)["receipt_activity"]["peers"], "recorded_receipt_activity")
+        old_v2["components"]["watches"]["groups"] = {"watch": True}
+        atomic_private_json(old_aggregate, "summary.json", old_v2)
+        with self.assertRaisesRegex(ValueError, "invalid component evidence"):
+            status(old_aggregate)
+
 
         state = json.loads((output / "case-index.json").read_text())
+        bad_coverage = json.loads(json.dumps(state))
+        bad_coverage["receipt_traces"]["watches"]["eligible"] += 1
+        atomic_private_json(output, "case-index.json", bad_coverage)
+        with self.assertRaisesRegex(ValueError, "coverage does not match"):
+            explain(output, self.home, receipt_key)
         state["run_id"] = "0" * 24
         atomic_private_json(output, "case-index.json", state)
         with self.assertRaisesRegex(ValueError, "another audit run"):
             render(output)
+        with self.assertRaisesRegex(ValueError, "another audit run"):
+            explain(output, self.home, receipt_key)
 
     def test_projection_and_render_omit_raw_case_and_adapter_data(self):
         projected = _project({"coverage": {"count": 3, "private-host/repo": 7},
@@ -335,6 +410,16 @@ class DailyAuditTests(unittest.TestCase):
             self.assertEqual(run(verify_args), 0)
             replay_args = argparse.Namespace(audit_action="replay", directory=frozen)
             self.assertEqual(run(replay_args), 0)
+        status_args = parser.parse_args(["status", "--directory", str(frozen), "--format", "json"])
+        with patch("codex_plus.daily_audit.resolve", side_effect=AssertionError("status reopened the home")), \
+                redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(run(status_args), 0)
+        view = json.loads(output.getvalue())
+        self.assertEqual(view["capture_schema"], 1)
+        self.assertIsNone(view["worker_census"])
+        self.assertEqual(view["review"]["ordinary"]["cases"]["sampled"], 0)
+        self.assertEqual(view["receipt_activity"]["watches"], "incomplete_receipt_coverage")
+        self.assertIsNone(view["native_calls"]["peers"]["identified"])
         self.assertEqual((frozen / "summary.json").read_bytes(), legacy_bytes)
         self.assertFalse((frozen / "case-index.json").exists())
         self.assertFalse((frozen / "baseline.json").exists())

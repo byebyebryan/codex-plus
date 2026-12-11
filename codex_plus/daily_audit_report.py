@@ -1,5 +1,6 @@
 """Self-contained private presentation for aggregate daily-work evidence."""
 
+from datetime import datetime, timezone
 from html import escape
 
 
@@ -49,6 +50,279 @@ def _table(node, caption, *, positive_only=False):
             '<tbody>' + entries + '</tbody></table>')
 
 
+
+WATCH_COUNTS = {
+    "watch": ("registrations_in_window", "carry_in_roots", "emissions_in_window", "zero_emissions_unknown_source"),
+    "wake": ("registrations_in_window", "carry_in_roots", "wake_due_in_window",
+             "wake_emissions_in_window", "wake_due_without_event_observed"),
+}
+PEER_DELIVERY = ("registrations_in_window", "carry_in_registrations", "delivery_native_queued")
+PEER_COUNTS = {
+    "information": (*PEER_DELIVERY, "response_received", "response_unknown"),
+    "request": (*PEER_DELIVERY, "request_accepted", "request_declined", "response_unknown"),
+    "unknown": (*PEER_DELIVERY, "response_unknown"),
+}
+ACTIVITY_FIELDS = frozenset(("registrations_in_window", "carry_in_registrations", "carry_in_roots",
+                            "emissions_in_window", "wake_due_in_window", "wake_emissions_in_window"))
+RECEIPT_GAP_FIELDS = {
+    "watches": ("missing_binding_journals", "missing_thread_journals", "malformed_jobs",
+                "malformed_events", "conflicting_jobs", "conflicting_events",
+                "unresolved_renewals", "unmapped_events", "unknown_bound_registrations"),
+    "peers": ("missing_binding_journals", "missing_thread_journals", "malformed_refs",
+              "unmatched_refs", "ambiguous_refs", "missing_binding_refs",
+              "unmatched_recipient_events", "unmatched_recipient_jobs"),
+}
+WORKER_COUNTS = ("children_observed", "children_with_completed_final", "turns_started",
+                 "turns_completed_final", "turns_failed_or_interrupted", "review_unknown")
+NUMBER_LABELS = {
+    "registrations_in_window": "new registrations",
+    "carry_in_registrations": "registrations carried in",
+    "carry_in_roots": "roots carried in",
+    "emissions_in_window": "source events",
+    "zero_emissions_unknown_source": "quiet roots with unknown source coverage",
+    "wake_due_in_window": "wakes due",
+    "wake_emissions_in_window": "wake events",
+    "wake_due_without_event_observed": "due roots with no wake event observed",
+    "delivery_native_queued": "queue admissions at capture",
+    "response_received": "received at capture",
+    "request_accepted": "accepted at capture",
+    "request_declined": "declined at capture",
+    "response_unknown": "unknown handling at capture",
+    "children_observed": "direct children observed",
+    "children_with_completed_final": "children with a completed final",
+    "turns_started": "child turns started",
+    "turns_completed_final": "child turns with a completed final",
+    "turns_failed_or_interrupted": "child turns failed or interrupted",
+    "review_unknown": "children with review unknown",
+    "turns_with_exact_parent_link": "turns linked to an exact parent turn",
+    "turns_with_study_parent_link": "turns with a matching study initiation",
+    "identified": "identified",
+    "no_identified_call": "no identified call",
+    "opaque_or_unresolved": "opaque or unresolved",
+}
+
+
+def _receipt_activity(groups, complete):
+    counts = [count for row in groups.values() for key, count in row.items() if key in ACTIVITY_FIELDS]
+    if any(count for count in counts if type(count) is int):
+        return "recorded_receipt_activity"
+    if complete is True and counts and all(type(count) is int for count in counts):
+        return "no_recorded_receipt_activity"
+    return "incomplete_receipt_coverage"
+
+
+def _status_counts(group, fields):
+    counts = {name: group.get(name) for name in fields}
+    if any(value is not None and type(value) is not int for value in counts.values()):
+        raise ValueError("daily audit status contains invalid operation counts")
+    return counts
+
+
+def status_view(summary, *, capture_schema):
+    """The operator view uses the same validated aggregate as offline replay."""
+    components = summary["components"]
+    native = summary["native"]
+    observations = summary.get("observations", {})
+    journals = summary["journals"]
+    if not isinstance(journals, dict) or not isinstance(journals.get("gaps", {}), dict):
+        raise ValueError("daily audit status contains invalid journal coverage")
+    for component in components.values():
+        groups = component["groups"]
+        if (not isinstance(component["coverage"], dict) or not isinstance(groups, dict)
+                or any(not isinstance(group, dict) for group in groups.values())):
+            raise ValueError("daily audit status contains invalid component evidence")
+    watches = {kind: _status_counts(components["watches"]["groups"].get(kind, {}), fields)
+               for kind, fields in WATCH_COUNTS.items()}
+    peers = {kind: _status_counts(components["peers"]["groups"].get(kind, {}), fields)
+             for kind, fields in PEER_COUNTS.items()}
+    studies = {kind: row.get("units_in_window") for kind, row in components["routing"]["groups"].items()}
+    receipt_gaps = {name: {field: components[name]["coverage"][field] for field in fields
+                           if components[name]["coverage"].get(field)}
+                    for name, fields in RECEIPT_GAP_FIELDS.items()}
+    return {
+        "kind": "daily-work-audit-status",
+        "capture_schema": capture_schema,
+        "window": summary["window"],
+        "captured_at": summary["captured_at"],
+        "native_coverage": native["coverage"],
+        "native_calls": native["component_calls"],
+        "journals": summary["journals"],
+        "selected_components": summary["provenance"]["selected_components"],
+        "watches": watches,
+        "peers": peers,
+        "receipt_activity": {name: _receipt_activity(groups, summary["journals"].get("complete") is True
+                                                    and not receipt_gaps[name])
+                             for name, groups in (("watches", watches), ("peers", peers))},
+        "receipt_gaps": receipt_gaps,
+        "wake_due_stage": components["watches"]["groups"].get("wake", {}).get("due_without_emission"),
+        "peer_handoff_stage_at_capture": {kind: components["peers"]["groups"].get(kind, {}).get("handoff_at_capture")
+                                          for kind in peers},
+        "routing_study_units": studies,
+        "worker_census": observations.get("worker_census"),
+        "receipt_explanations": observations.get("receipt_explanations"),
+        "source_read_at": observations.get("source_read_at"),
+        "read_bounds": observations.get("read_bounds"),
+        "review": summary["review"],
+    }
+
+
+def _count_line(counts, fields=None):
+    return ", ".join(f"{_count(counts.get(key))} {NUMBER_LABELS[key]}" for key in (fields or counts))
+
+
+def _call_line(status, name):
+    counts = status["native_calls"][name]
+    text = _count_line(counts) if any(value is not None for value in counts.values()) else "unavailable in this capture"
+    return "  Native call coverage · " + text
+
+
+def _receipt_lines(status, name):
+    lines = ["  " + _label(status["receipt_activity"][name]), _call_line(status, name)]
+    gaps = status["receipt_gaps"][name]
+    if gaps:
+        lines.append("  Receipt coverage gaps · " + ", ".join(
+            f"{_label(field)} {_count(count)}" for field, count in sorted(gaps.items())))
+    return lines
+
+
+def _review_lines(panels):
+    ordinary = panels["ordinary"]
+    cases = ordinary["cases"]
+    total = cases.get("sampled", 0)
+    pending = cases.get("intent_unreviewed", 0)
+    lines = ["", "Intent-first review", f"  Ordinary sample · {max(0, total - pending)} of {total} intents reviewed"]
+    for name, counts in ordinary["components"].items():
+        if not counts.get("eligible"):
+            continue
+        unresolved = counts.get("eligible_outcome_unknown", 0) + counts.get("eligible_outcome_unreviewed", 0)
+        lines.append(f"  {TITLES[name]} · {counts['eligible']} eligible, {unresolved} outcomes unresolved or unreviewed")
+    targeted = [f"{PANEL_TITLES[name]} {data['cases'].get('sampled', 0)}"
+                for name, data in panels.items() if name != "ordinary" and data["cases"].get("sampled")]
+    if targeted:
+        lines.append("  Supplemental panels may overlap · " + ", ".join(targeted))
+    return lines
+
+
+def status_text(status):
+    window = status["window"]
+    count = status["native_coverage"]["complete_human_turns"]
+    lines = [f"Daily work audit · {window['start']} to {window['stop']}",
+             f"Capture started {status['captured_at']} · {_count(count)} complete user turns scanned"]
+    versions = {name: row["version"] for name, row in status["selected_components"].items() if row["version"]}
+    if versions:
+        lines.append("Selected at capture · " + ", ".join(f"{_label(name)} {version}" for name, version in versions.items()))
+    journal_scan = status["journals"]
+    gaps = journal_scan.get("gaps", {})
+    source_state = ("partial" if journal_scan.get("complete") is False else
+                    "complete within scan scope" if journal_scan.get("complete") is True else "unknown")
+    lines.append("Journal coverage · " + source_state)
+    if gaps:
+        lines.append("  " + ", ".join(f"{_label(k)} {_count(v)}" for k, v in sorted(gaps.items()) if v))
+    lines += ["", TITLES["watches"], *_receipt_lines(status, "watches")]
+    for kind, counts in status["watches"].items():
+        lines.append(f"  {_label(kind)} · {_count_line(counts)}")
+    for reason, value in _flat(status["wake_due_stage"], positive_only=True):
+        lines.append(f"    Due wake without emission · {reason} · {value}")
+    lines += ["", TITLES["peers"], *_receipt_lines(status, "peers")]
+    for kind, counts in status["peers"].items():
+        if kind == "unknown" and not any(counts.values()):
+            continue
+        lines.append(f"  {_label(kind)} · {_count_line(counts)}")
+        for stage, value in _flat(status["peer_handoff_stage_at_capture"][kind], positive_only=True):
+            lines.append(f"    At capture · {stage} · {value}")
+    lines += ["", TITLES["routing"], _call_line(status, "routing")]
+    studies = status["routing_study_units"]
+    if studies:
+        lines.append("  Recorded study units · " + ", ".join(f"{_label(k)} {_count(v)}" for k, v in sorted(studies.items())))
+    if status["worker_census"] is None:
+        lines.append("  Direct-worker census · unavailable in this capture")
+    else:
+        census = status["worker_census"]
+        coverage = census["coverage"]
+        if coverage["index_schema_unavailable"]:
+            lines.append("  Direct-worker census · native index coverage unavailable")
+        elif not coverage["history_ready"]:
+            lines.append(f"  New child threads · {_count_line(census['fresh_children'], ('children_observed',))}")
+            lines.append("  Child turn coverage · unavailable in this capture")
+        else:
+            for key, label in (("fresh_children", "New child threads"), ("carry_in_children", "Earlier child threads")):
+                group = census[key]
+                lines.append(f"  {label} · {_count_line(group, WORKER_COUNTS)}")
+                if group["turns_started"]:
+                    links = ("turns_with_exact_parent_link", "turns_with_study_parent_link")
+                    lines.append("    Parent evidence · " + _count_line(group, links))
+                choices = [f"{model} {effort} {_count(n)}"
+                           for model, efforts in sorted(group["concrete_model_effort"].items())
+                           for effort, n in sorted(efforts.items())]
+                if choices:
+                    lines.append("    Completed turns by observed model and effort · " + ", ".join(choices))
+        limits = ", ".join(f"{label} {value}" for label, value in _flat(census["coverage"], positive_only=True))
+        if limits:
+            lines.append(f"  Census coverage · {limits}")
+    if status["receipt_explanations"]:
+        for name, row in status["receipt_explanations"].items():
+            lines.append(f"{TITLES[name]} · {row['retained']} of {row['eligible']} receipt explanations retained")
+            if row["last_dated"] is not None:
+                latest = row["last_dated"]
+                stamp = datetime.fromtimestamp(latest["when"], timezone.utc).isoformat()
+                lines.append(f"  Latest dated {_label(latest['name']).lower()} · {stamp}")
+    if status["source_read_at"] is not None:
+        lines.append("Source read times")
+        lines.extend(f"  {_label(name)} · {stamp}" for name, stamp in status["source_read_at"].items())
+    lines.extend(_review_lines(status["review"]))
+    lines.append("Counts describe recorded evidence. Untimed stages reflect the capture. Completion leaves acceptance open.")
+    return "\n".join(lines)
+
+
+def explain_text(output):
+    if output["state"] == "unavailable":
+        if output["reason"] == "private_case_index_missing":
+            return "This capture needs its private case index to show receipt explanations."
+        return "Receipt explanations are unavailable for this capture."
+    lines = [f"Private receipt explanations · journal read finished {output['journal_read_at']}"]
+    if "case" in output:
+        case = output["case"]
+        lines.append(f"{_label(case['kind'])} · {_label(case['cohort'])} · {case['key']}")
+        event_numbers = {}
+        for stage in case["stages"]:
+            raw = stage["when"]
+            stamp = "at capture"
+            if stage["name"] in ("registration", "renewal", "due", "emission", "lifecycle", "message_event"):
+                stamp = "time unavailable"
+            if raw is not None:
+                try:
+                    stamp = datetime.fromtimestamp(raw, timezone.utc).isoformat()
+                except (OSError, OverflowError, ValueError):
+                    stamp = "time unavailable"
+            key = stage.get("event")
+            event = f"Event {event_numbers.setdefault(key, len(event_numbers) + 1)} · " if key is not None else ""
+            lines.append(f"  {event}{stamp} · {_label(stage['name'])} · {_label(stage['reason'])}")
+        lines.append("Last recorded reason · " + _label(case["last_reason"]))
+    else:
+        for name, group in output["components"].items():
+            lines.append(f"{TITLES[name]} · {group['retained']} of {group['eligible']} retained")
+            for case in group["cases"]:
+                lines.append(f"  {case['key']} · {_label(case['kind'])} · {_label(case['last_reason'])}")
+    return "\n".join(lines)
+
+
+def _additional_evidence(name, summary):
+    observations = summary.get("observations")
+    if observations is None:
+        return ""
+    if name == "routing":
+        census = observations["worker_census"]
+        gap = ('<p class="muted">Child turn coverage is unavailable in this capture. '
+               'The zero totals below count only verified child turns.</p>') if not census["coverage"]["history_ready"] else ""
+        return ('<details open><summary>Native direct-worker census</summary>'
+                '<p class="muted">The census includes eligible child work outside the study ledgers. '
+                'Completion leaves first-review acceptance open.</p>'
+                + gap + _table(census, "Direct-worker census") + '</details>')
+    counts = observations["receipt_explanations"][name]
+    return (f'<p class="muted">{counts["retained"]} of {counts["eligible"]} operational receipt explanations '
+            'retained for private inspection.</p>')
+
+
 def _component(name, summary):
     baseline = summary["components"][name]
     review = summary.get("review", {}).get("ordinary", {})
@@ -67,7 +341,7 @@ def _component(name, summary):
 <p class="number-note">Complete user-attributed root turns with an identified native call for this component</p>
 <p class="panel-note">{reviewed} of {sampled} ordinary-panel intents reviewed</p>
 {widget}
-<details open><summary>Operational evidence</summary>{_table(baseline["groups"], title + " receipts", positive_only=True)}</details>
+<details open><summary>Operational evidence</summary>{_table(baseline["groups"], title + " receipts", positive_only=True)}</details>{_additional_evidence(name, summary)}
 <details><summary>Receipt coverage</summary>{_table(baseline["coverage"], title + " coverage")}</details>
 <details><summary>Native call coverage across complete turns</summary>{_table(call_evidence, title + " native call coverage")}</details>
 <details open><summary>Ordinary-panel judgments</summary>{_table(reviews, title + " reviewed judgments")}</details>

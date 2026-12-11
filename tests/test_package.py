@@ -190,7 +190,9 @@ class PackageTests(unittest.TestCase):
                 (28, package.PREVIEW_THIRTYFOUR_FILES, True),
                 (29, package.PREVIEW_THIRTYFOUR_FILES, True),
                 (30, package.PREVIEW_THIRTYFOUR_FILES, True),
-                (34, package.PREVIEW_THIRTYFOUR_FILES, True)):
+                (34, package.PREVIEW_THIRTYFOUR_FILES, True),
+                (35, package.PREVIEW_THIRTYFIVE_FILES, True),
+                (36, package.PREVIEW_THIRTYSIX_FILES, True)):
             with self.subTest(version=number):
                 version = '0.1.0-preview.' + str(number)
                 revision = ('e' if number == 21 else 'f') * 40
@@ -203,7 +205,8 @@ class PackageTests(unittest.TestCase):
                 package.activate(prefix, revision)
                 self.assertEqual(package.verify_install(installed)['version'], version)
                 self.assertEqual((installed / 'scripts/codex-plus-diagnostics').exists(), has_diagnostics)
-                self.assertFalse((installed / 'codex_plus/daily_audit.py').exists())
+                self.assertEqual((installed / 'codex_plus/daily_audit.py').exists(), number >= 35)
+                self.assertEqual((installed / 'codex_plus/report_audit.py').exists(), number >= 36)
                 package.install(self.archive(), prefix)
                 package.activate(prefix, '1' * 40)
                 package.activate(prefix, revision)

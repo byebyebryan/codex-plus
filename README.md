@@ -32,9 +32,10 @@ components you need in the [setup guide](docs/getting-started.md).
 
 ## Current status
 
-**v0.1.0-preview.36** includes seven worker workflows, four current roles,
+**v0.1.0-preview.37** includes seven worker workflows, four current roles,
 and a [private daily-work audit](docs/routing-diagnostics.md#retrospective-daily-work-audit)
-for watches, wakeups, peer handoffs and worker routing. The
+for watches, wakeups, peer handoffs and worker routing. It includes offline
+status, private receipt explanations and a direct-worker census. The
 [report delivery audit](docs/routing-diagnostics.md#retrospective-report-delivery-audit)
 reconciles browser links with native publisher receipts.
 

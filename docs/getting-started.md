@@ -96,10 +96,11 @@ the components fit together.
 
 ## Released and source features
 
-**v0.1.0-preview.36** supplies the released workflows shown in these guides. Release archives for workers, monitoring and reporting share a version and source commit. An existing MCP process adopts the selected archive on reconnect. [Release verification](runtime-distribution.md#one-codex-plus-release).
+**v0.1.0-preview.37** supplies the released workflows shown in these guides. Release archives for workers, monitoring and reporting share a version and source commit. An existing MCP process adopts the selected archive on reconnect. [Release verification](runtime-distribution.md#one-codex-plus-release).
 
 | Available in | What to expect |
 | --- | --- |
+| Added in preview.37 | [Daily audit status and receipt explanations](routing-diagnostics.md#daily-status-and-private-receipt-explanations) show offline evidence and a native direct-worker census. |
 | Added in preview.36 | The [report delivery audit](routing-diagnostics.md#retrospective-report-delivery-audit) reconciles first-answer links with native publisher receipts. |
 | Added in preview.35 | The [private daily-work audit](routing-diagnostics.md#retrospective-daily-work-audit) reviews watches, wakeups, peer handoffs and worker routing in a completed window. |
 | Added in preview.34 | Report cache recovery identifies committed snapshots and eviction totals. Server status detects a stale view-tracking setting. |

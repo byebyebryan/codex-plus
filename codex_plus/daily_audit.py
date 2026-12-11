@@ -1,4 +1,4 @@
-"""Private, source-only audit of recorded daily-work evidence."""
+"""Private diagnostics for recorded daily-work evidence."""
 
 import argparse
 import base64
@@ -31,8 +31,11 @@ PANELS = ("ordinary", "no_identified_call", "observed_watches", "observed_peers"
 INTENTS = ("eligible", "ineligible", "unknown")
 OUTCOMES = ("useful", "friction", "appropriate_nonuse", "not_applicable", "unknown")
 INTENT_REVIEW = ("ordinary_work", "qualification_or_study", "unknown")
-SCHEMA = 2
+SCHEMA = 3
+PREVIOUS_SCHEMA = 2
 LEGACY_SCHEMA = 1
+RECEIPT_SAMPLE_LIMIT = 8
+SOURCE_CLOCKS = ("native_index", "runtime_journals", "native_turns", "routing_ledgers", "worker_history")
 STATE_BOUND = 8 * 1024 * 1024
 RUN_ID_RE = re.compile(r"[0-9a-f]{24}\Z")
 REVISION_RE = re.compile(r"[0-9a-f]{40}\Z")
@@ -458,7 +461,7 @@ def _upgrade_legacy(value):
                                          "captured_at": captured_at.isoformat(),
                                          "coverage": coverage, "calls": calls})).hexdigest()[:24]
     result = {
-        "schema": SCHEMA, "kind": "daily-work-audit-aggregate", "run_id": run_id,
+        "schema": PREVIOUS_SCHEMA, "kind": "daily-work-audit-aggregate", "run_id": run_id,
         "window": {"start": window["start"], "stop": window["stop"]},
         "captured_at": captured_at.isoformat(), "scope": SCOPE,
         "provenance": _legacy_provenance(),
@@ -474,13 +477,63 @@ def _upgrade_legacy(value):
     return result
 
 
+def _receipt_explanation_counts(traces):
+    return {name: {"eligible": row["eligible"], "retained": len(row["cases"]), "last_dated": row["last_dated"]}
+            for name, row in traces.items()}
+
+
+def _check_observations(value, start, stop):
+    from .daily_audit_routing import validate_worker_census, worker_census_bounds
+
+    if (not isinstance(value, dict)
+            or set(value) != {"worker_census", "receipt_explanations", "source_read_at", "read_bounds"}):
+        raise ValueError("daily audit observations are invalid")
+    receipts = value["receipt_explanations"]
+    if not isinstance(receipts, dict) or set(receipts) != {"watches", "peers"}:
+        raise ValueError("aggregate receipt explanation coverage is invalid")
+    for component, counts in receipts.items():
+        if (not isinstance(counts, dict) or set(counts) != {"eligible", "retained", "last_dated"}
+                or any(type(counts[key]) is not int or counts[key] < 0 for key in ("eligible", "retained"))
+                or counts["retained"] > min(counts["eligible"], RECEIPT_SAMPLE_LIMIT)):
+            raise ValueError("aggregate receipt explanation coverage is invalid")
+        last_dated = counts["last_dated"]
+        allowed_stages = (("registration", "emission", "lifecycle") if component == "watches"
+                          else ("registration", "message_event"))
+        if last_dated is not None and (
+                not counts["eligible"] or not isinstance(last_dated, dict) or set(last_dated) != {"name", "when"}
+                or last_dated["name"] not in allowed_stages or type(last_dated["when"]) not in (int, float)
+                or not start.timestamp() <= last_dated["when"] < stop.timestamp()):
+            raise ValueError("aggregate last dated receipt is invalid")
+    source_times = value["source_read_at"]
+    if not isinstance(source_times, dict) or set(source_times) != set(SOURCE_CLOCKS):
+        raise ValueError("aggregate source read times are invalid")
+    bounds = value["read_bounds"]
+    expected = {"workers": set(worker_census_bounds()), "receipt_explanations": {"cases_per_component", "stages_per_case"}}
+    if not isinstance(bounds, dict) or set(bounds) != set(expected):
+        raise ValueError("aggregate observation limits are invalid")
+    for name, keys in expected.items():
+        row = bounds[name]
+        if not isinstance(row, dict) or set(row) != keys or any(type(n) is not int or n < 1 for n in row.values()):
+            raise ValueError("aggregate observation limits are invalid")
+    if any(row["retained"] > bounds["receipt_explanations"]["cases_per_component"] for row in receipts.values()):
+        raise ValueError("aggregate receipt coverage exceeds the capture limit")
+    return {"worker_census": validate_worker_census(value["worker_census"]),
+            "receipt_explanations": receipts, "read_bounds": bounds,
+            "source_read_at": {name: _check_timestamp(source_times[name]).isoformat() for name in SOURCE_CLOCKS}}
+
+
 def _validate_aggregate(value, *, require_review=False):
     if isinstance(value, dict) and value.get("schema") == LEGACY_SCHEMA:
         value = _upgrade_legacy(value)
-    if not isinstance(value, dict) or value.get("schema") != SCHEMA or value.get("kind") != "daily-work-audit-aggregate":
+    if (not isinstance(value, dict) or type(value.get("schema")) is not int
+            or value["schema"] not in (PREVIOUS_SCHEMA, SCHEMA)
+            or value.get("kind") != "daily-work-audit-aggregate"):
         raise ValueError("unrecognized aggregate format")
+    schema = value["schema"]
     required = {"schema", "kind", "run_id", "window", "captured_at", "scope",
                 "provenance", "native", "journals", "components"}
+    if schema == SCHEMA:
+        required.add("observations")
     if "review" in value:
         required.add("review")
     if set(value) != required or (require_review and "review" not in value):
@@ -540,12 +593,14 @@ def _validate_aggregate(value, *, require_review=False):
         allowed = routing_fields if name == "routing" else monitoring_fields
         checked_components[name] = {key: _check_metric_tree(value, allowed)
                                      for key, value in row.items()}
-    result = {"schema": SCHEMA, "kind": "daily-work-audit-aggregate", "run_id": value["run_id"],
+    result = {"schema": schema, "kind": "daily-work-audit-aggregate", "run_id": value["run_id"],
               "window": {"start": window["start"], "stop": window["stop"]},
               "captured_at": _check_timestamp(value["captured_at"]).isoformat(), "scope": SCOPE,
               "provenance": provenance,
               "native": {"coverage": coverage, "calls": calls, "component_calls": component_calls},
               "journals": journals, "components": checked_components}
+    if schema == SCHEMA:
+        result["observations"] = _check_observations(value["observations"], start, stop)
     if "review" in value:
         result["review"] = _check_review(value["review"])
     return result
@@ -579,11 +634,15 @@ def collect(directory, context, start, stop, *, samples=8, clock=None,
             runtime_state_root=None, routing_root=None, window_start_text=None,
             window_stop_text=None, _seed=None):
     from .daily_audit_journals import collect_journals
-    from .daily_audit_monitoring import audit_monitoring
-    from .daily_audit_routing import audit_routing
+    from .daily_audit_monitoring import RECEIPT_TRACE_MAX_STAGES, audit_monitoring, validate_receipt_traces
+    from .daily_audit_routing import audit_routing, audit_workers, worker_census_bounds
     from .daily_audit_metrics import JOURNAL_FIELDS, MONITORING_FIELDS, ROUTING_FIELDS
 
     now = clock or datetime.now(timezone.utc)
+
+    def observed_at():
+        return (clock or datetime.now(timezone.utc)).isoformat()
+
     if not start < stop <= now.timestamp() or not 1 <= samples <= 20:
         raise ValueError("choose a completed window and a sample size between 1 and 20")
     seed = secrets.token_bytes(32) if _seed is None else _seed
@@ -597,14 +656,24 @@ def collect(directory, context, start, stop, *, samples=8, clock=None,
     route_root = routing_ledger_root(context, routing_root)
     route_selection = "explicit" if routing_root is not None else "diagnostics_default"
     bounds = _effective_bounds(samples)
+    start_time, stop_time = _utc(start), _utc(stop)
     with native_index(context.home) as database:
         index_signature = database.audit_index_signature
+        source_times = {"native_index": observed_at()}
         journals, journal_coverage = collect_journals(
             runtime_root, allowed_threads=lambda thread: native_thread_member(context.home, thread, database=database))
-        monitoring = audit_monitoring(journals, _utc(start), _utc(stop))
+        source_times["runtime_journals"] = observed_at()
+        monitoring = audit_monitoring(journals, start_time, stop_time, trace_key=seed, trace_limit=RECEIPT_SAMPLE_LIMIT)
         native = audit_native(context.home, start, stop, seed, sample_size=samples,
                               exclude_turns=monitoring["consumer_turns"], database=database)
-    routing = audit_routing(context.home, route_root, _utc(start), _utc(stop))
+        source_times["native_turns"] = observed_at()
+        routing = audit_routing(context.home, route_root, start_time, stop_time)
+        source_times["routing_ledgers"] = observed_at()
+        workers = audit_workers(context.home, start_time, stop_time, database=database,
+                                study_turns=routing.get("linked_turns", ()))
+        source_times["worker_history"] = observed_at()
+    receipts = validate_receipt_traces(monitoring["receipt_traces"])
+    receipt_counts = _receipt_explanation_counts(receipts)
     native_coverage = _native_coverage(native["coverage"])
     component_calls = _component_call_counts(native.get("component_calls"),
                                                native_coverage["complete_human_turns"])
@@ -624,6 +693,14 @@ def collect(directory, context, start, stop, *, samples=8, clock=None,
                    "component_calls": component_calls},
         "journals": _safe_metrics(journal_coverage, JOURNAL_FIELDS),
         "components": {name: _project(monitoring[name], MONITORING_FIELDS) for name in ("watches", "peers")},
+        "observations": {
+            "worker_census": workers, "receipt_explanations": receipt_counts, "source_read_at": source_times,
+            "read_bounds": {
+                "workers": worker_census_bounds(),
+                "receipt_explanations": {"cases_per_component": RECEIPT_SAMPLE_LIMIT,
+                                         "stages_per_case": RECEIPT_TRACE_MAX_STAGES},
+            },
+        },
     }
     baseline["components"]["routing"] = _project(routing, ROUTING_FIELDS)
     source_fingerprints = {
@@ -642,6 +719,7 @@ def collect(directory, context, start, stop, *, samples=8, clock=None,
         "schema": SCHEMA, "run_id": run_id, "home": str(context.home),
         "case_pointers_expire": (now + timedelta(days=30)).isoformat(),
         "cases": native["sample"], "reviews": {},
+        "receipt_traces": receipts,
         "sampling": {
             "seed": base64.b64encode(seed).decode("ascii"),
             "effective_bounds": bounds,
@@ -675,7 +753,8 @@ def _read(directory, name):
     if len(raw) > STATE_BOUND:
         raise ValueError("private audit exceeds its read bound")
     data = json.loads(raw)
-    if not isinstance(data, dict) or data.get("schema") not in (LEGACY_SCHEMA, SCHEMA):
+    if (not isinstance(data, dict) or type(data.get("schema")) is not int
+            or data["schema"] not in (LEGACY_SCHEMA, PREVIOUS_SCHEMA, SCHEMA)):
         raise ValueError("unrecognized audit format")
     return data
 
@@ -685,17 +764,21 @@ def _check_run_binding(directory, state, *, baseline=None):
         raise ValueError("legacy case index has no verified run binding; replay its frozen summary")
     baseline = baseline if baseline is not None else _read(directory, "baseline.json")
     run_id = state.get("run_id")
-    if (baseline.get("schema") != SCHEMA or not isinstance(run_id, str)
-            or not RUN_ID_RE.fullmatch(run_id) or run_id != baseline.get("run_id")):
+    if (state.get("schema") not in (PREVIOUS_SCHEMA, SCHEMA) or baseline.get("schema") != state["schema"]
+            or not isinstance(run_id, str) or not RUN_ID_RE.fullmatch(run_id) or run_id != baseline.get("run_id")):
         raise ValueError("private case index belongs to another audit run")
 
 
-def _check_case(state, key, home):
-    if state["home"] != str(home):
+def _check_review_scope(state, home):
+    if state.get("home") != str(home):
         raise ValueError("select the original Codex home for case review")
-    expiry = when(state["case_pointers_expire"])
+    expiry = when(state.get("case_pointers_expire"))
     if expiry is None or expiry <= datetime.now(timezone.utc).timestamp():
         raise ValueError("case pointers have expired")
+
+
+def _check_case(state, key, home):
+    _check_review_scope(state, home)
     if key not in state["cases"]:
         raise ValueError("unknown case key")
     return state["cases"][key]
@@ -863,7 +946,46 @@ def verify(directory):
     actual = _read_bytes(directory, "baseline.html")
     if not hmac.compare_digest(actual, expected):
         raise ValueError("aggregate report does not match its frozen summary")
-    return {"state": "verified", "schema": SCHEMA, "run_id": summary["run_id"]}
+    return {"state": "verified", "schema": summary["schema"], "run_id": summary["run_id"]}
+
+
+def status(directory):
+    """Read aggregate evidence without looking up the original environment."""
+    from .daily_audit_report import status_view
+
+    raw = _read(directory, "summary.json")
+    return status_view(_validate_aggregate(raw, require_review=True), capture_schema=raw["schema"])
+
+
+def explain(directory, home, key=None):
+    """Read typed operational receipts from the original private audit run."""
+    from .daily_audit_monitoring import validate_receipt_traces
+
+    baseline = _validate_aggregate(_read(directory, "summary.json"), require_review=True)
+    if baseline["schema"] != SCHEMA:
+        return {"state": "unavailable", "reason": "capture_has_no_receipt_explanations"}
+    try:
+        state = _read(directory, "case-index.json")
+    except FileNotFoundError:
+        return {"state": "unavailable", "reason": "private_case_index_missing"}
+    _check_run_binding(directory, state, baseline=baseline)
+    _check_review_scope(state, home)
+    traces = validate_receipt_traces(state.get("receipt_traces"))
+    expected = baseline["observations"]["receipt_explanations"]
+    actual = _receipt_explanation_counts(traces)
+    if actual != expected:
+        raise ValueError("private receipt coverage does not match this audit")
+    journal_read_at = baseline["observations"]["source_read_at"]["runtime_journals"]
+    if key is None:
+        components = {name: {**actual[name], "cases": [
+            {field: case[field] for field in ("key", "kind", "cohort", "last_reason")} for case in row["cases"]
+        ]} for name, row in traces.items()}
+        return {"state": "ready", "journal_read_at": journal_read_at, "components": components}
+    for component, row in traces.items():
+        for case in row["cases"]:
+            if case["key"] == key:
+                return {"state": "ready", "journal_read_at": journal_read_at, "component": component, "case": case}
+    raise ValueError("unknown receipt explanation key")
 
 
 def configure_parser(parser):
@@ -873,12 +995,18 @@ def configure_parser(parser):
     commands = parser.add_subparsers(dest="audit_action", required=True)
     commands.add_parser("preflight", help="Check selected evidence paths without opening databases")
     actions = ("collect", "sample", "request", "outcome", "label-intent", "label-outcome",
-               "render", "replay", "verify")
+               "render", "replay", "verify", "status", "explain")
+    help_text = {"status": "Read a saved aggregate without opening evidence sources",
+                 "explain": "List or inspect private operational receipt explanations"}
     for action in actions:
-        child = commands.add_parser(action)
+        child = commands.add_parser(action, **({"help": help_text[action]} if action in help_text else {}))
         child.add_argument("--directory", required=True, type=Path)
         if action in ("request", "outcome", "label-intent", "label-outcome"):
             child.add_argument("case")
+        if action == "explain":
+            child.add_argument("case", nargs="?", help="Receipt key from this run; omit to list available cases")
+        if action in ("status", "explain"):
+            child.add_argument("--format", choices=("human", "json"), default="human")
         if action.startswith("label-"):
             for component in COMPONENTS:
                 child.add_argument("--" + component, required=True,
@@ -902,7 +1030,7 @@ def run(args, *, routing_root=None):
     action = getattr(args, "audit_action", getattr(args, "action", None))
     try:
         context = resolve() if action in (
-            "preflight", "collect", "request", "outcome", "label-intent", "label-outcome") else None
+            "preflight", "collect", "request", "outcome", "label-intent", "label-outcome", "explain") else None
         if action == "preflight":
             from .context import audit_preflight
             output = audit_preflight(context, getattr(args, "runtime_state_root", None), routing_root)
@@ -915,6 +1043,17 @@ def run(args, *, routing_root=None):
                     runtime_state_root=getattr(args, "runtime_state_root", None),
                     routing_root=routing_root, window_start_text=args.start, window_stop_text=args.stop)
             output = {"report": str(directory / "baseline.html")}
+        elif action in ("status", "explain"):
+            from .daily_audit_report import explain_text, status_text
+
+            directory = absolute(args.directory)
+            if action == "status":
+                output, formatter = status(directory), status_text
+            else:
+                output, formatter = explain(directory, context.home, args.case), explain_text
+            if getattr(args, "format", "human") == "human":
+                print(formatter(output))
+                return 0
         elif action == "sample":
             directory = absolute(args.directory)
             state = _read(directory, "case-index.json")

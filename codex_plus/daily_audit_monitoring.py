@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
+import hashlib
+import hmac
 import json
 import math
 import re
@@ -39,6 +41,50 @@ _HANDOFF_STAGES = (
     "response_received", "request_accepted", "request_declined", "incompatible_or_unknown",
 )
 _FINGERPRINT = re.compile(r"[0-9a-f]{64}\Z")
+_TRACE_KEY = re.compile(r"[0-9a-f]{24}\Z")
+
+RECEIPT_TRACE_MAX_CASES = 64
+RECEIPT_TRACE_MAX_STAGES = 32
+RECEIPT_TRACE_STAGE_NAMES = (
+    "registration", "renewal", "due", "emission", "lifecycle", "message_event", "source_status",
+    "intent", "delivery", "start", "withdrawal", "acknowledgement", "turn",
+    "response", "handoff", "evidence",
+)
+_TRACE_EVENT_STAGE_NAMES = (
+    "emission", "lifecycle", "message_event", "delivery", "start", "withdrawal",
+    "acknowledgement", "turn", "response", "handoff", "evidence",
+)
+RECEIPT_TRACE_STAGE_REASONS = (
+    "in_window", "carry_in", "untimed", "unknown_bounds", "outside_window",
+    "observed_in_window", "observed_before_window", "observed_after_cutoff", "time_unknown",
+    "done", "pending", "cancelled", "expired", "interrupted", "unknown",
+    "before_window", "after_cutoff", "running", "starting", "started", "stop_requested",
+    "stopped", "completed", "lost", "error",
+    "replacing", "replaced", "active", "native_queued", "dispatching", "uncertain",
+    "other", "not_in_queue", "withdrawn", "none", "consumed", "not_pending",
+    "acknowledged", "unacknowledged", "failed", "linked_outcome_unknown", "not_linked",
+    "incompatible", "received", "accepted", "declined", "missing", "conflicting",
+    "turn_mismatch", "not_admitted", *_HANDOFF_STAGES, "registration_only",
+    "wake_emitted_before_window",
+    "wake_emitted_after_cutoff", "wake_emission_time_unknown", "lifecycle_in_window",
+    "lifecycle_before_window", "lifecycle_after_cutoff", "lifecycle_time_unknown",
+    "event_evidence_unresolved", "event_observed", "event_incompatible",
+    "renewal_evidence_unresolved", "root_evidence_unresolved", "owner_binding_unavailable",
+    "thread_provenance_unavailable", "additional_stages_omitted",
+)
+RECEIPT_TRACE_LAST_REASONS = (
+    "owner_binding_unavailable", "thread_provenance_unavailable", "root_evidence_unresolved",
+    "renewal_evidence_unresolved", "event_evidence_unresolved", "source_emission_observed",
+    "quiet_interval_unknown", "emission_outside_window", "emission_time_unknown",
+    "wake_due_without_observed_event", "wake_emitted_before_window",
+    "wake_emitted_after_cutoff", "wake_emission_time_unknown", "lifecycle_in_window",
+    "lifecycle_before_window", "lifecycle_after_cutoff", "lifecycle_time_unknown",
+    "registration_only", "wake_emission_observed", "wake_followthrough_unknown",
+    "wake_due_time_unknown", "wake_due_outside_window", *_HANDOFF_STAGES,
+    "response_unobserved", "response_evidence_unresolved", "response_turn_mismatch",
+    "response_accepted_followthrough_unknown", "response_received", "response_declined",
+    "response_other", "response_not_admitted",
+)
 
 _JOB_FIELDS = (
     "id", "kind", "intent", "created", "expires", "due", "parent_id", "root_id",
@@ -264,6 +310,478 @@ def _known(value, options):
     return value if isinstance(value, str) and value in options else "unknown"
 
 
+def _trace_secret(value):
+    if isinstance(value, str):
+        value = value.encode("utf-8")
+    if not isinstance(value, bytes):
+        raise TypeError("trace_key must be bytes, str, or None")
+    if not value:
+        raise ValueError("trace_key must not be empty")
+    return value
+
+
+def _trace_limit(value):
+    if type(value) is not int or not 0 <= value <= RECEIPT_TRACE_MAX_CASES:
+        raise ValueError(f"trace_limit must be an integer from 0 to {RECEIPT_TRACE_MAX_CASES}")
+    return value
+
+
+def _trace_token(secret, component, identity):
+    payload = json.dumps([component, identity], separators=(",", ":"), ensure_ascii=True,
+                         allow_nan=False).encode("ascii")
+    return hmac.new(secret, payload, hashlib.sha256).hexdigest()[:24]
+
+
+def _event_trace_token(secret, component, owner, event):
+    identity = [owner[0], owner[1], owner[2], event.get("id")]
+    return _trace_token(secret, component + "-event", identity)
+
+
+def _trace_stage(name, reason, when=None, event=None):
+    if name not in RECEIPT_TRACE_STAGE_NAMES or reason not in RECEIPT_TRACE_STAGE_REASONS:
+        raise ValueError("receipt trace stage is outside its fixed vocabulary")
+    stage = {"name": name, "reason": reason, "when": _epoch(when)}
+    if event is not None:
+        if name not in _TRACE_EVENT_STAGE_NAMES or not isinstance(event, str) or not _TRACE_KEY.fullmatch(event):
+            raise ValueError("receipt trace event key is invalid")
+        stage["event"] = event
+    return stage
+
+
+def _trace_stage_sort_key(stage):
+    return (
+        stage["when"] is None,
+        stage["when"] if stage["when"] is not None else 0.0,
+        stage["name"],
+        stage["reason"],
+        stage.get("event", ""),
+    )
+
+
+class _TraceStageBuffer:
+    """Keep first and last typed stages with a fixed per-case memory bound."""
+
+    def __init__(self):
+        self._items = []
+        self._omitted = False
+        self._last_dated = None
+
+    def append(self, stage):
+        positive = (
+        stage["name"] == "registration" and stage["reason"] == "in_window"
+            or stage["name"] in ("emission", "lifecycle", "message_event")
+            and stage["reason"] == "observed_in_window"
+        )
+        if positive and stage["when"] is not None:
+            candidate = {"name": stage["name"], "when": stage["when"]}
+            if self._last_dated is None or (
+                candidate["when"], candidate["name"]
+            ) > (self._last_dated["when"], self._last_dated["name"]):
+                self._last_dated = candidate
+        self._items.append(stage)
+        if len(self._items) > RECEIPT_TRACE_MAX_STAGES - 1:
+            ordered = sorted(self._items, key=_trace_stage_sort_key)
+            self._items = ordered[:15] + ordered[-16:]
+            self._omitted = True
+
+    def extend(self, stages):
+        for stage in stages:
+            self.append(stage)
+
+    def finalized(self):
+        ordered = sorted(self._items, key=_trace_stage_sort_key)
+        if self._omitted:
+            ordered.append(_trace_stage("evidence", "additional_stages_omitted"))
+        return ordered
+
+    @property
+    def last_dated(self):
+        return self._last_dated
+
+
+def _trace_event_time_reason(value, begin, end):
+    stamp = _epoch(value)
+    if stamp is None:
+        return "time_unknown"
+    if stamp < begin:
+        return "observed_before_window"
+    if stamp >= end:
+        return "observed_after_cutoff"
+    return "observed_in_window"
+
+
+def _trace_due_reason(value, begin, end):
+    stamp = _epoch(value)
+    if stamp is None:
+        return "time_unknown"
+    if stamp < begin:
+        return "before_window"
+    if stamp >= end:
+        return "after_cutoff"
+    return "in_window"
+
+
+def _trace_case(secret, component, identity, kind, cohort, stages, last_reason):
+    if kind not in ("watch", "wake", "information", "request", "unknown"):
+        raise ValueError("receipt trace kind is outside its fixed vocabulary")
+    if cohort not in ("in_window", "carry_in"):
+        raise ValueError("receipt trace cohort is outside its fixed vocabulary")
+    if last_reason not in RECEIPT_TRACE_LAST_REASONS:
+        raise ValueError("receipt trace reason is outside its fixed vocabulary")
+    ordered = (stages.finalized() if isinstance(stages, _TraceStageBuffer)
+               else sorted(stages, key=_trace_stage_sort_key))
+    if len(ordered) > RECEIPT_TRACE_MAX_STAGES:
+        ordered = ordered[:15] + ordered[-16:]
+        ordered.append(_trace_stage("evidence", "additional_stages_omitted"))
+    return {
+        "key": _trace_token(secret, component, identity),
+        "kind": kind,
+        "cohort": cohort,
+        "stages": ordered,
+        "last_reason": last_reason,
+    }
+
+
+def _trace_turn_reason(row):
+    stage = _peer_stage(row)
+    if stage in ("turn_linked_acknowledged", "turn_linked_unacknowledged"):
+        outcome = row.get("turn_outcome")
+        if outcome in ("completed", "failed", "interrupted"):
+            return outcome
+        return "linked_outcome_unknown"
+    return "incompatible" if stage == "incompatible_or_unknown" else "not_linked"
+
+
+def _keep_trace_sample(samples, case, limit):
+    if limit == 0:
+        return
+    samples.append(case)
+    samples.sort(key=lambda item: item["key"])
+    del samples[limit:]
+
+
+def _merge_last_dated(current, candidate):
+    if candidate is None:
+        return current
+    if current is None or (candidate["when"], candidate["name"]) > (
+        current["when"], current["name"],
+    ):
+        return candidate
+    return current
+
+
+def _update_last_dated(current, case, component, begin, end):
+    if case["last_reason"] in ("owner_binding_unavailable", "thread_provenance_unavailable"):
+        return current
+    allowed = {"registration", "message_event"} if component == "peers" else {
+        "registration", "emission", "lifecycle",
+    }
+    for stage in case["stages"]:
+        stamp = stage["when"]
+        if (stage["name"] not in allowed or stamp is None
+                or not begin <= stamp < end):
+            continue
+        if stage["name"] == "registration" and stage["reason"] != "in_window":
+            continue
+        if (stage["name"] in ("emission", "lifecycle", "message_event")
+                and stage["reason"] != "observed_in_window"):
+            continue
+        candidate = {"name": stage["name"], "when": stamp}
+        current = _merge_last_dated(current, candidate)
+    return current
+
+
+def _watch_trace_case(secret, root_key, root, group_name, cohort, leaf, root_events,
+                      unresolved_renewals, conflicting_event_jobs, begin, end):
+    owner = root_key[0]
+    members = root["members"]
+    if any(item["ambiguous"] for item in members):
+        return None, None
+    bound_owner = owner[0] is not None and owner[1] is not None and owner[2] is None
+    isolated_unbound_owner = owner[1] is None and owner[2] is not None
+    if not bound_owner and not isolated_unbound_owner:
+        return None, None
+
+    stages = _TraceStageBuffer()
+    stages.extend(
+        _trace_stage("registration", item["time_class"], item["row"].get("created"))
+        for item in members
+    )
+    identity = [owner[0], owner[1], owner[2], root_key[1]]
+    kind = group_name
+    if isolated_unbound_owner:
+        reason = ("owner_binding_unavailable" if owner[0] is not None
+                  else "thread_provenance_unavailable")
+        case = _trace_case(secret, "watches", identity, kind, cohort, stages,
+                           reason)
+        return case, stages.last_dated
+    if root["missing_root"]:
+        case = _trace_case(secret, "watches", identity, kind, cohort, stages,
+                           "root_evidence_unresolved")
+        return case, stages.last_dated
+
+    if group_name == "wake":
+        stages.extend(
+            _trace_stage("due", _trace_due_reason(item["row"].get("due"), begin, end),
+                         item["row"].get("due"))
+            for item in members
+        )
+    for renewal in root["renewal_rows"]:
+        row = renewal["row"]
+        stages.append(_trace_stage("renewal", renewal["status"], row.get("created")))
+    renewal_unresolved = root_key in unresolved_renewals
+    if renewal_unresolved:
+        stages.append(_trace_stage("evidence", "renewal_evidence_unresolved"))
+
+    compatible_events = {
+        "watch": {"source": "emission", "lifecycle": "lifecycle"},
+        "wake": {"wake": "emission", "lifecycle": "lifecycle"},
+    }[group_name]
+    event_unresolved = any(
+        (item["owner"], item["row"]["id"]) in conflicting_event_jobs
+        for item in members
+    )
+    for event in root_events:
+        event_kind = event.get("kind")
+        event_key = _event_trace_token(secret, "watches", owner, event)
+        stage_name = compatible_events.get(event_kind)
+        event_reason = _trace_event_time_reason(event.get("created"), begin, end)
+        if stage_name is None:
+            event_unresolved = True
+            stages.append(_trace_stage(
+                "evidence", "event_incompatible", event.get("created"), event_key,
+            ))
+            continue
+        stages.append(_trace_stage(stage_name, event_reason, event.get("created"), event_key))
+        stages.extend((
+            _trace_stage("delivery", _known(
+                event.get("delivery"),
+                ("native_queued", "pending", "dispatching", "uncertain", "cancelled", "expired"),
+            ), event=event_key),
+            _trace_stage("start", _known(event.get("start_state"), _START_STATES),
+                         event=event_key),
+            _trace_stage("withdrawal", _known(event.get("withdraw_state"), _WITHDRAW_STATES),
+                         event=event_key),
+        ))
+        ack = event.get("acknowledged")
+        ack_reason = "acknowledged" if type(ack) is int and ack == 1 else (
+            "unacknowledged" if type(ack) is int and ack == 0 else "unknown"
+        )
+        stages.append(_trace_stage("acknowledgement", ack_reason, event=event_key))
+        stages.append(_trace_stage("turn", _trace_turn_reason(event), event=event_key))
+
+    if event_unresolved:
+        stages.append(_trace_stage("evidence", "event_evidence_unresolved"))
+    stages.append(_trace_stage("intent", _known(leaf.get("intent") if leaf else None, _INTENTS)))
+    if group_name == "watch":
+        stages.append(_trace_stage(
+            "source_status",
+            _known(leaf.get("source_state") if leaf else None, _SOURCE_STATES),
+        ))
+
+    if renewal_unresolved:
+        last_reason = "renewal_evidence_unresolved"
+    elif event_unresolved:
+        last_reason = "event_evidence_unresolved"
+    elif group_name == "watch":
+        source_events = [event for event in root_events if event.get("kind") == "source"]
+        if any(_trace_event_time_reason(event.get("created"), begin, end) == "observed_in_window"
+               for event in source_events):
+            last_reason = "source_emission_observed"
+        elif any(_epoch(event.get("created")) is None for event in source_events):
+            last_reason = "emission_time_unknown"
+        elif source_events:
+            last_reason = "emission_outside_window"
+        else:
+            last_reason = "quiet_interval_unknown"
+    else:
+        wake_events = [event for event in root_events if event.get("kind") == "wake"]
+        due_in_window = any(
+            _trace_due_reason(item["row"].get("due"), begin, end) == "in_window"
+            for item in members
+        )
+        if due_in_window and not any(
+            _trace_event_time_reason(event.get("created"), begin, end) == "observed_in_window"
+            for event in wake_events
+        ):
+            last_reason = _wake_stage(root_events, False, begin, end)
+            if last_reason == "registration_only":
+                last_reason = "wake_due_without_observed_event"
+        elif any(_trace_event_time_reason(event.get("created"), begin, end) == "observed_in_window"
+                 for event in wake_events):
+            last_reason = "wake_emission_observed"
+        elif any(_epoch(item["row"].get("due")) is not None for item in members):
+            last_reason = "wake_due_outside_window"
+        else:
+            last_reason = "wake_due_time_unknown"
+    case = _trace_case(secret, "watches", identity, kind, cohort, stages, last_reason)
+    return case, stages.last_dated
+
+
+def _peer_trace_case(secret, sender_owner, recipient_owner, recipient_binding, identity,
+                     kind, job, event, response_entry, cohort, begin, end):
+    created = _epoch(job.get("created"))
+    event_key = _event_trace_token(secret, "peers", recipient_owner, event)
+    stages = [
+        _trace_stage("registration", cohort, created),
+        _trace_stage("message_event", _trace_event_time_reason(event.get("created"), begin, end),
+                     event.get("created"), event_key),
+        _trace_stage("intent", _known(job.get("intent"), _INTENTS)),
+        _trace_stage("delivery", _known(event.get("delivery"),
+                                        ("native_queued", "pending", "dispatching", "uncertain",
+                                         "cancelled", "expired")), event=event_key),
+        _trace_stage("start", _known(event.get("start_state"), _START_STATES), event=event_key),
+        _trace_stage("withdrawal", _known(event.get("withdraw_state"), _WITHDRAW_STATES),
+                     event=event_key),
+    ]
+    ack = event.get("acknowledged")
+    ack_reason = "acknowledged" if type(ack) is int and ack == 1 else (
+        "unacknowledged" if type(ack) is int and ack == 0 else "unknown"
+    )
+    stages.extend((
+        _trace_stage("acknowledgement", ack_reason, event=event_key),
+        _trace_stage("turn", _trace_turn_reason(event), event=event_key),
+    ))
+
+    handoff = _peer_stage(event)
+    response_reason = "missing"
+    last_reason = handoff
+    if response_entry is not None:
+        if response_entry["ambiguous"]:
+            response_reason = "conflicting"
+            last_reason = "response_evidence_unresolved"
+        else:
+            response = response_entry["row"]
+            response_turn = _identifier(response.get("turn_id"))
+            event_turn = _identifier(event.get("turn_id"))
+            if response_turn is None or response_turn != event_turn:
+                response_reason = "turn_mismatch"
+                last_reason = "response_turn_mismatch"
+            elif handoff != "turn_linked_acknowledged":
+                response_reason = "not_admitted"
+                last_reason = handoff
+            elif kind == "information" and response.get("outcome") == "received":
+                response_reason = "received"
+                handoff = "response_received"
+                last_reason = "response_received"
+            elif kind == "request" and response.get("outcome") == "accepted":
+                response_reason = "accepted"
+                handoff = "request_accepted"
+                last_reason = "response_accepted_followthrough_unknown"
+            elif kind == "request" and response.get("outcome") == "declined":
+                response_reason = "declined"
+                handoff = "request_declined"
+                last_reason = "response_declined"
+            else:
+                response_reason = "other"
+                last_reason = "response_other"
+    elif handoff == "turn_linked_acknowledged":
+        last_reason = "response_unobserved"
+
+    stages.extend((
+        _trace_stage("response", response_reason, event=event_key),
+        _trace_stage("handoff", handoff, event=event_key),
+    ))
+    return _trace_case(
+        secret, "peers",
+        [sender_owner[0], sender_owner[1], recipient_owner[0], recipient_binding, identity],
+        kind, cohort, stages, last_reason,
+    )
+
+
+def validate_receipt_traces(value, *, trace_limit=8):
+    """Validate and copy the private receipt-trace projection.
+
+    The requested case bound is trace_limit; the stage bound is fixed.
+    """
+    limit = _trace_limit(trace_limit)
+    if not isinstance(value, Mapping) or set(value) != {"watches", "peers"}:
+        raise ValueError("receipt traces must contain exactly watches and peers")
+    validated = {}
+    all_keys = set()
+    for component in ("watches", "peers"):
+        section = value[component]
+        if not isinstance(section, Mapping) or set(section) != {
+            "eligible", "cases", "last_dated",
+        }:
+            raise ValueError("receipt trace component has an invalid shape")
+        eligible = section["eligible"]
+        cases = section["cases"]
+        if type(eligible) is not int or eligible < 0 or not isinstance(cases, list):
+            raise ValueError("receipt trace eligibility or cases are invalid")
+        if len(cases) > limit or eligible < len(cases):
+            raise ValueError("receipt trace component exceeds its case bound")
+        last_dated = section["last_dated"]
+        if last_dated is not None:
+            if not isinstance(last_dated, Mapping) or set(last_dated) != {"name", "when"}:
+                raise ValueError("receipt trace last-dated fact has an invalid shape")
+            allowed_last_dated = (
+                {"registration", "emission", "lifecycle"}
+                if component == "watches" else {"registration", "message_event"}
+            )
+            stamp = _epoch(last_dated["when"])
+            if (last_dated["name"] not in allowed_last_dated
+                    or last_dated["when"] is None or stamp is None):
+                raise ValueError("receipt trace last-dated fact is invalid")
+            last_dated = {"name": last_dated["name"], "when": stamp}
+        checked_cases = []
+        for case in cases:
+            if not isinstance(case, Mapping) or set(case) != {
+                "key", "kind", "cohort", "stages", "last_reason",
+            }:
+                raise ValueError("receipt trace case has an invalid shape")
+            token = case["key"]
+            if not isinstance(token, str) or not _TRACE_KEY.fullmatch(token) or token in all_keys:
+                raise ValueError("receipt trace case key is invalid")
+            all_keys.add(token)
+            kind = case["kind"]
+            allowed_kinds = (
+                ("watch", "wake") if component == "watches"
+                else ("information", "request", "unknown")
+            )
+            if kind not in allowed_kinds:
+                raise ValueError("receipt trace case kind is invalid")
+            cohort = case["cohort"]
+            if cohort not in ("in_window", "carry_in"):
+                raise ValueError("receipt trace case cohort is invalid")
+            last_reason = case["last_reason"]
+            if last_reason not in RECEIPT_TRACE_LAST_REASONS:
+                raise ValueError("receipt trace case reason is invalid")
+            stages = case["stages"]
+            if not isinstance(stages, list) or not 1 <= len(stages) <= RECEIPT_TRACE_MAX_STAGES:
+                raise ValueError("receipt trace stages exceed their bound")
+            checked_stages = []
+            for stage in stages:
+                if not isinstance(stage, Mapping) or set(stage) not in (
+                    {"name", "reason", "when"},
+                    {"name", "reason", "when", "event"},
+                ):
+                    raise ValueError("receipt trace stage has an invalid shape")
+                name, reason, when = stage["name"], stage["reason"], stage["when"]
+                if name not in RECEIPT_TRACE_STAGE_NAMES or reason not in RECEIPT_TRACE_STAGE_REASONS:
+                    raise ValueError("receipt trace stage uses an unknown vocabulary item")
+                stamp = _epoch(when)
+                if when is not None and stamp is None:
+                    raise ValueError("receipt trace stage time must be finite epoch seconds")
+                checked_stage = {"name": name, "reason": reason, "when": stamp}
+                if "event" in stage:
+                    event_key = stage["event"]
+                    if (name not in _TRACE_EVENT_STAGE_NAMES
+                            or not isinstance(event_key, str)
+                            or not _TRACE_KEY.fullmatch(event_key)):
+                        raise ValueError("receipt trace stage event key is invalid")
+                    checked_stage["event"] = event_key
+                checked_stages.append(checked_stage)
+            checked_cases.append({
+                "key": token, "kind": kind, "cohort": cohort,
+                "stages": checked_stages, "last_reason": last_reason,
+            })
+        validated[component] = {
+            "eligible": eligible, "cases": checked_cases, "last_dated": last_dated,
+        }
+    return validated
+
+
 def _count_path(table, *labels):
     for label in labels[:-1]:
         table = table.setdefault(label, {})
@@ -350,7 +868,8 @@ def _handoff_stage(kind, group, event, response_entry):
     return stage
 
 
-def audit_monitoring(journals, start: datetime, stop: datetime) -> dict:
+def audit_monitoring(journals, start: datetime, stop: datetime, trace_key=None,
+                    trace_limit=8) -> dict:
     """Project watch/wakeup and exact peer-message receipts for ``[start, stop)``.
 
     The timed cohort is based on native registration timestamps. Watch roots
@@ -364,6 +883,8 @@ def audit_monitoring(journals, start: datetime, stop: datetime) -> dict:
     rendered reports.
     """
     begin, end = _window(start, stop)
+    trace_secret = _trace_secret(trace_key) if trace_key is not None else None
+    trace_limit = _trace_limit(trace_limit) if trace_secret is not None else 0
     if isinstance(journals, (str, bytes, Mapping)) or not isinstance(journals, Iterable):
         raise TypeError("journals must be an iterable of journal mappings")
 
@@ -373,6 +894,12 @@ def audit_monitoring(journals, start: datetime, stop: datetime) -> dict:
     message_events_by_job = defaultdict(set)
     conflicting_event_jobs = set()
     consumer_turns = set()
+    watch_trace_cases = []
+    watch_trace_eligible = 0
+    watch_last_dated = None
+    peer_trace_cases = []
+    peer_trace_eligible = 0
+    peer_last_dated = None
 
     for slot, journal in enumerate(journals):
         if not isinstance(journal, Mapping):
@@ -508,6 +1035,7 @@ def audit_monitoring(journals, start: datetime, stop: datetime) -> dict:
 
     # Validate renewal edges; mismatched or incomplete copies are counted but
     # never used to combine owners or imply a successful continuation.
+    unresolved_renewal_roots = set()
     for key, entry in renewals.items():
         row = entry["row"]
         owner, parent_id, new_id = key
@@ -526,12 +1054,15 @@ def audit_monitoring(journals, start: datetime, stop: datetime) -> dict:
         else:
             coverage["outside_window_renewal_attempts"] += 1
 
+        parent_root_key = registration_root.get(parent["key"]) if parent is not None else None
         if (entry["ambiguous"] or parent is None
                 or parent["row"].get("kind") != "watch"
                 or owner[1] is None):
+            if parent_root_key is not None:
+                unresolved_renewal_roots.add(parent_root_key)
             coverage["unresolved_renewals"] += 1
             continue
-        root_key = registration_root.get(parent["key"])
+        root_key = parent_root_key
         root = roots.get(root_key)
         if root is None:
             coverage["unresolved_renewals"] += 1
@@ -551,6 +1082,7 @@ def audit_monitoring(journals, start: datetime, stop: datetime) -> dict:
             edge_valid = False
         if not edge_valid:
             coverage["unresolved_renewals"] += 1
+            unresolved_renewal_roots.add(root_key)
         root["renewal_rows"].append({
             "row": row,
             "time_class": attempt_class,
@@ -695,6 +1227,20 @@ def audit_monitoring(journals, start: datetime, stop: datetime) -> dict:
             # Current source status is not a complete history of polling or
             # delivery, so a quiet interval cannot be treated as confirmed.
             group["zero_emissions_unknown_source"] += 1
+        if (trace_secret is not None and (has_any_in_window or has_any_carry_in)
+                and not any(item["ambiguous"] for item in members)):
+            trace_cohort = "in_window" if has_any_in_window else "carry_in"
+            trace_case, dated = _watch_trace_case(
+                trace_secret, root_key, root, group_name, trace_cohort, leaf, root_events,
+                unresolved_renewal_roots, conflicting_event_jobs, begin, end,
+            )
+            if trace_case is not None:
+                watch_trace_eligible += 1
+                if trace_case["last_reason"] not in (
+                    "owner_binding_unavailable", "thread_provenance_unavailable",
+                ):
+                    watch_last_dated = _merge_last_dated(watch_last_dated, dated)
+                _keep_trace_sample(watch_trace_cases, trace_case, trace_limit)
 
     # Build exact incoming candidates by recipient event and its journal binding.
     incoming_candidates = defaultdict(list)
@@ -753,6 +1299,17 @@ def audit_monitoring(journals, start: datetime, stop: datetime) -> dict:
         kind = job.get("message_kind")
         group_name = kind if kind in ("information", "request") else "unknown"
         group = peer_groups[group_name]
+        if trace_secret is not None and created_class in ("in_window", "carry_in"):
+            trace_case = _peer_trace_case(
+                trace_secret, owner, candidate["owner"], recipient_binding, identity,
+                group_name, job, event, responses.get(candidate["key"]), created_class,
+                begin, end,
+            )
+            peer_trace_eligible += 1
+            peer_last_dated = _update_last_dated(
+                peer_last_dated, trace_case, "peers", begin, end,
+            )
+            _keep_trace_sample(peer_trace_cases, trace_case, trace_limit)
         if created_class == "in_window":
             coverage["matched_in_window"] = coverage.get("matched_in_window", 0) + 1
             group["registrations_in_window"] += 1
@@ -796,4 +1353,17 @@ def audit_monitoring(journals, start: datetime, stop: datetime) -> dict:
     for key in _COVERAGE_KEYS:
         result["watches"]["coverage"][key] = int(coverage.get(key, 0))
         result["peers"]["coverage"][key] = int(coverage.get(key, 0))
+    if trace_secret is not None:
+        result["receipt_traces"] = {
+            "watches": {
+                "eligible": watch_trace_eligible,
+                "cases": watch_trace_cases,
+                "last_dated": watch_last_dated,
+            },
+            "peers": {
+                "eligible": peer_trace_eligible,
+                "cases": peer_trace_cases,
+                "last_dated": peer_last_dated,
+            },
+        }
     return result

@@ -16,10 +16,11 @@ need field evidence.
 
 ## One Codex Plus release
 
-[v0.1.0-preview.36](https://github.com/byebyebryan/codex-plus/releases/tag/v0.1.0-preview.36)
-adds the [report delivery audit](routing-diagnostics.md#retrospective-report-delivery-audit)
-to the diagnostics CLI. The [private daily-work audit](routing-diagnostics.md#retrospective-daily-work-audit)
-and its doctor preflight remain available.
+[v0.1.0-preview.37](https://github.com/byebyebryan/codex-plus/releases/tag/v0.1.0-preview.37)
+adds [offline status and private receipt explanations](routing-diagnostics.md#daily-status-and-private-receipt-explanations)
+to the daily-work audit, including a native direct-worker census. The
+[report delivery audit](routing-diagnostics.md#retrospective-report-delivery-audit)
+and doctor preflight remain available.
 Workers, monitoring and reporting share one version, source commit, tag and
 release. You can install each archive separately. Each component keeps its
 own configuration, data and processes.
@@ -28,9 +29,9 @@ The single release contains three archives, `release.json` and `SHA256SUMS`:
 
 | Component | Archive |
 | --- | --- |
-| Workers | `codex-plus-workers-0.1.0-preview.36.tar.gz` |
-| Monitoring | `codex-plus-runtime-0.1.0-preview.36.tar.gz` |
-| Reporting | `codex-plus-report-0.1.0-preview.36.tar.gz` |
+| Workers | `codex-plus-workers-0.1.0-preview.37.tar.gz` |
+| Monitoring | `codex-plus-runtime-0.1.0-preview.37.tar.gz` |
+| Reporting | `codex-plus-report-0.1.0-preview.37.tar.gz` |
 
 `codex_plus/__init__.py` owns the source and built-artifact version. Both MCP
 adapters, report plugin manifests and all component manifests use it. The worker archive retains
