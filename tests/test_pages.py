@@ -436,10 +436,38 @@ class PagesTests(unittest.TestCase):
                 pages.guide_page(name, route, title, '<h1>Guide</h1>', '', THEME))
         (root / 'assets').mkdir()
         (root / 'assets/architecture.svg').write_text('<svg/>')
+        (root / pages.CARD).write_bytes((ROOT / 'docs/presentation/share-card.png').read_bytes())
         (root / '.nojekyll').write_text('')
         pages.write_sitemap(root)
         pages.write_raw_guides(root)
         return root
+
+    def test_every_page_has_one_absolute_share_image(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.publication_fixture(directory)
+            url = pages.SITE + 'assets/share-card.png'
+            self.assertEqual(len(pages.PUBLIC_PAGES), 13)
+            for name in pages.PUBLIC_PAGES:
+                text = (root / name).read_text()
+                self.assertEqual(text.count(f'property="og:image" content="{url}"'), 1, name)
+                self.assertEqual(text.count(f'name="twitter:image" content="{url}"'), 1, name)
+                self.assertIn('name="twitter:card" content="summary_large_image"', text)
+                self.assertIn('property="og:image:width" content="1200"', text)
+                self.assertIn('property="og:image:height" content="630"', text)
+                self.assertIn('property="og:image:alt" content="Codex Plus', text)
+
+    def test_publication_rejects_a_relative_share_url_and_an_altered_card(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.publication_fixture(directory)
+            guide = root / 'reports/index.html'
+            text = guide.read_text()
+            guide.write_text(text.replace(pages.SITE + pages.CARD, pages.CARD, 1))
+            with self.assertRaisesRegex(ValueError, 'public share metadata differs in reports'):
+                pages.validate_publication(root)
+            guide.write_text(text)
+            (root / pages.CARD).write_bytes(b'not the approved image')
+            with self.assertRaisesRegex(ValueError, 'authored 1200 by 630 PNG'):
+                pages.validate_publication(root)
 
     def test_raw_agent_guide_is_exact_and_required(self):
         with tempfile.TemporaryDirectory() as directory:

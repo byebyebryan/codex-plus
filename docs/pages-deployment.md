@@ -58,12 +58,27 @@ their original guide counts and scope.
   [routing diagnostics](routing-diagnostics.md), [reporting](html-report-usage.md), and
   [installation](runtime-distribution.md), rendered as HTML guides.
 - The architecture SVG, tied by SHA-256 to the Markdown Mermaid diagram source.
+- A shared [1200 × 630 link preview](presentation/share-card.png). Each page keeps
+  its own title, description and canonical URL. The builder checks the image,
+  the Open Graph properties and the large Twitter card on every route.
 
 Only these explicit public files enter the Pages artifact. Technical acceptance
 and historical reports remain linked on GitHub. Internal Snap report/catalog
 links on the landing page are labeled as requiring mesh access; the public guides
 need only their GitHub Pages endpoint. Existing immutable report snapshots remain
 available under their independent hosting owner.
+
+## Updating the share image
+
+Edit [the vector source](presentation/share-card.svg), then render it from the
+repository root with Playwright Chromium, Inter Display and DejaVu Sans Mono
+installed. Check the type and the four connectors at full and thumbnail sizes.
+Only the rendered PNG ships with the site.
+
+```sh
+playwright screenshot --browser=chromium --viewport-size="1200,630" \
+  "file://$PWD/docs/presentation/share-card.svg" docs/presentation/share-card.png
+```
 
 ## Build and deploy
 

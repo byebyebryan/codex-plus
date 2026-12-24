@@ -128,6 +128,8 @@ EXPECTED_FILES = {
     "docs/presentation/index.html",
     "docs/presentation/overview.html",
     "docs/presentation/architecture.svg",
+    "docs/presentation/share-card.svg",
+    "docs/presentation/share-card.png",
     "docs/pages-deployment.md",
     "scripts/build-pages",
     ".github/workflows/pages.yml",

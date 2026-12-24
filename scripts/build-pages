@@ -21,6 +21,18 @@ ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = "byebyebryan/codex-plus"
 SITE = "https://dev.byebyebryan.com/codex-plus/"
 SOURCE = f"https://github.com/{REPOSITORY}/blob/main/docs/"
+CARD = 'assets/share-card.png'
+CARD_ALT = 'Codex Plus connects background watches, session messages, HTML reports and worker routing.'
+CARD_TAGS = (
+    ('property', 'og:image', SITE + CARD),
+    ('property', 'og:image:type', 'image/png'),
+    ('property', 'og:image:width', '1200'),
+    ('property', 'og:image:height', '630'),
+    ('property', 'og:image:alt', CARD_ALT),
+    ('name', 'twitter:card', 'summary_large_image'),
+    ('name', 'twitter:image', SITE + CARD),
+    ('name', 'twitter:image:alt', CARD_ALT),
+)
 GUIDES = {
     "getting-started.md": ("start", "Get started"),
     "manage-agent.md": ("manage", "Install & manage"),
@@ -536,11 +548,13 @@ def guide_page(name: str, route: str, title: str, body: str, icon: str,
 def metadata(url: str, title: str, description: str, theme_color: str) -> str:
     url, title, description, theme_color = (html.escape(value, quote=True)
                                             for value in (url, title, description, theme_color))
+    image = ''.join(f'<meta {attr}="{key}" content="{html.escape(value, quote=True)}">'
+                    for attr, key, value in CARD_TAGS)
     return (f'<link rel="canonical" href="{url}"><meta name="description" content="{description}">'
             f'<meta name="theme-color" content="{theme_color}"><meta property="og:type" content="website">'
             '<meta property="og:site_name" content="Codex Plus">'
             f'<meta property="og:url" content="{url}"><meta property="og:title" content="{title}">'
-            f'<meta property="og:description" content="{description}">')
+            f'<meta property="og:description" content="{description}">{image}')
 
 
 def write_sitemap(output: Path) -> None:
@@ -555,6 +569,7 @@ class PageFacts(HTMLParser):
         self.canonical = []
         self.descriptions = []
         self.social_urls = []
+        self.card_tags = []
         self.ids: set[str] = set()
         self.main_count = 0
         self.h1_count = 0
@@ -569,6 +584,10 @@ class PageFacts(HTMLParser):
             self.descriptions.append(attrs.get('content'))
         if tag == 'meta' and attrs.get('property') == 'og:url':
             self.social_urls.append(attrs.get('content'))
+        if tag == 'meta':
+            for attr, key, _ in CARD_TAGS:
+                if attrs.get(attr) == key:
+                    self.card_tags.append((attr, key, attrs.get('content', '')))
         if attrs.get('id'):
             self.ids.add(attrs['id'])
         self.main_count += tag == 'main'
@@ -587,17 +606,26 @@ def walkthrough_fragment_links(overview: str, walkthrough: str) -> str:
 
 
 def validate_publication(output: Path, source_root: Path = ROOT) -> None:
-    allowed = {*PUBLIC_PAGES, *RAW_GUIDES, 'assets/architecture.svg', '.nojekyll', 'sitemap.xml'}
+    allowed = {*PUBLIC_PAGES, *RAW_GUIDES, 'assets/architecture.svg', CARD, '.nojekyll', 'sitemap.xml'}
     actual = {p.relative_to(output).as_posix() for p in output.rglob('*') if p.is_file()}
     if actual != allowed:
         raise ValueError(f'public file inventory differs: missing={sorted(allowed-actual)}, extra={sorted(actual-allowed)}')
     for target, source in RAW_GUIDES.items():
         if (output / target).read_bytes() != (source_root / 'docs' / source).read_bytes():
             raise ValueError(f'raw guide differs from authored source: {target}')
+    card = (output / CARD).read_bytes()
+    # Check the PNG signature and IHDR dimensions without a build-time image library.
+    if (card != (source_root / 'docs/presentation/share-card.png').read_bytes()
+            or card[:16] != b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR'
+            or int.from_bytes(card[16:20], 'big') != 1200
+            or int.from_bytes(card[20:24], 'big') != 630):
+        raise ValueError('share card must match the authored 1200 by 630 PNG')
     for name, url in PUBLIC_PAGES.items():
         facts = PageFacts((output / name).read_text())
         if facts.canonical != [url] or facts.social_urls != [url]:
             raise ValueError(f'public URL metadata differs in {name}')
+        if sorted(facts.card_tags) != sorted(CARD_TAGS):
+            raise ValueError(f'public share metadata differs in {name}')
         if len(facts.descriptions) != 1 or not facts.descriptions[0]:
             raise ValueError(f'public description is missing or duplicated in {name}')
         if facts.main_count != 1 or facts.h1_count != 1:
@@ -744,6 +772,7 @@ def build(output: Path) -> None:
     (output / 'walkthrough/index.html').write_text(presentation_page(walkthrough, 'walkthrough/', theme[1]))
     (output / "assets").mkdir()
     shutil.copyfile(ROOT / "docs/presentation/architecture.svg", output / "assets/architecture.svg")
+    shutil.copyfile(ROOT / "docs/presentation/share-card.png", output / CARD)
     rendered_guides = {}
     for name, (route, title) in GUIDES.items():
         markdown = (ROOT / "docs" / name).read_text()
