@@ -1,6 +1,6 @@
 # Implementation handoff
 
-**Source candidate · 2026-12-28 UTC.** The
+**Preview.38 · 2026-12-29 UTC.** The
 [Persistent mode proposal](codex-plus-plan.md#proposal-for-persistent-mode-and-background-follow-up)
 is implemented in the [monitoring instructions](../codex_plus/model.py),
 [daily guide](daily-use.md) and both named [worker loops](workers.md#persistent-mode-and-native-goals).
@@ -18,12 +18,16 @@ the current list so the conflict can be reviewed without resubmission.
 The [fake owner](../tests/test_watch_engine.py) starts a delayed check at
 119 seconds past due and withdraws the pending input at 120 under the
 default window. Worker checks cover loaded selection, pinned effort and
-the instructions in a standalone archive. These are offline checks. They
-cannot establish how a model will choose tools or how the native client
-handles sleep, steering, Esc and queued input together. The short native
-trial in the plan requires separate authorization. Queue methods, the database schema,
-default timings, role pins, studies and audit formats are unchanged.
-No release number, deployment or installed behavior change is implied.
+the instructions in a standalone archive.
+
+[Native checks on Codex 0.180.0](native-qualification-results.md#persistent-mode-and-command-completion)
+covered steering during sleep, a queued update, expiry, Esc and both
+named loops. A short command could finish while the coordinator was
+requesting termination. The coordinator now uses that command’s recorded
+exit when the stop request is rejected. Missing evidence still leaves
+the source unresolved. Queue methods, the database schema, default timings,
+role pins, studies and audit formats are unchanged. Check the selected
+components on each host before inferring installed behavior.
 
 Preview.30 keeps a continuing goal in the routing study that enrolled it,
 recovers usage attribution after a failed turn, and checks native execution

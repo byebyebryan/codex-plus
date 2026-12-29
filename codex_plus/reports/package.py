@@ -98,7 +98,7 @@ PREVIOUS_FILES = tuple(name for name in PREVIEW_EIGHT_FILES if name not in ('cod
 
 def version_files(version):
     if version in (VERSION, '0.1.0-preview.33', '0.1.0-preview.34',
-                   '0.1.0-preview.35', '0.1.0-preview.36'):
+                   '0.1.0-preview.35', '0.1.0-preview.36', '0.1.0-preview.37'):
         return FILES
     if version in tuple('0.1.0-preview.' + str(number) for number in range(9, 33)): return PREVIEW_32_FILES
     if version == '0.1.0-preview.8': return PREVIEW_EIGHT_FILES

@@ -2,10 +2,11 @@
 
 ## Proposal for Persistent mode and background follow-up
 
-**Source candidate, 2026-12-28 UTC.** The first three changes below are
-implemented in source. The [handoff](implementation-handoff.md) separates
-offline checks from the remaining native qualification. Audit, release
-and deployment remain separate.
+**Preview.38 design, 2026-12-29 UTC.** The first three changes below are
+implemented. The [handoff](implementation-handoff.md) and
+[native checks](native-qualification-results.md#persistent-mode-and-command-completion)
+describe the evidence and its limits. Audit formats and routing studies
+remain separate.
 
 **Design.** With GPT-6.3 Astra and Persistent mode
 selected, ask for the outcome and the checks that prove it. The primary can
@@ -16,10 +17,10 @@ supports this mode.
 Codex owns continuation. A named Plus loop such as `$adaptive-goal-loop`
 also selects rules for delegation, review and acceptance. Keep those rules
 available on request. Use Plus for independent observation, quiet filtering
-and handoffs that need a record. This proposal changes no installed behavior
-and assigns no release number.
+and handoffs that need a record. Existing sessions adopt changes through
+their normal loading and reconnect paths.
 
-**First candidate.** Revise the monitoring guidance, reminder recap and two
+**Scope.** Revise the monitoring guidance, reminder recap and two
 named loop skills. Keep the transport, deadlines, storage and worker pins
 stable. Defer new audit formats and further routing experiments.
 

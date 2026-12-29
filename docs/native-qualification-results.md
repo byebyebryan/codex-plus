@@ -1,5 +1,44 @@
 # Native qualification and operational clarity
 
+## Persistent mode and command completion
+
+On 2026-12-29 UTC, isolated synthetic checks used Codex CLI 0.180.0, a
+private Unix app server and GPT-6.3 Astra with Persistent effort. Native
+response records identified the executing model. The checks used the
+preview.38 changes before the version bump. The general compatibility
+baseline remains 0.162.1.
+
+- Steering ended a native sleep in the original turn. A separate bounded
+  watch stayed quiet during unchanged reads. Its update waited in the queue
+  while the foreground turn slept, then started one acknowledged follow-up
+  after that turn finished. Timely handling by a busy thread is not guaranteed.
+- A short reminder expired behind an earlier input. Only the reminder was
+  withdrawn. Esc interrupted foreground work in the native TUI. The
+  independent watch stayed active until an explicit stop. A subsequent
+  recap used history to identify the missed reminder without resubmitting it.
+- Both named loops kept the selected primary. Checks covered fresh and
+  resumed work, a paused goal in a fork, and a worker-only session without
+  native goal controls. The trials used the primary alone. They establish
+  no new routing policy or delegated-model coverage.
+
+### When a short read ends during a stop request
+
+A command can emit the last allowed observation and exit before the
+coordinator’s termination request reaches the native owner. Previously a
+rejected stop could disconnect the coordinator even when the matching
+command’s exit was already buffered. Unrelated watches could lose coverage.
+
+The coordinator now distinguishes an RPC rejection from a transport failure.
+It checks for an integer exit code on the original command request. At the
+event limit it records the actual exit, including a nonzero result. The
+replay covered successful reads, a failed read and a concurrent quiet watch
+that later observed a change. Another run verified the queued follow-up and
+acknowledgement with the correction. Missing, invalid and unrelated replies
+and a lost connection retain conservative handling in the regression tests.
+
+These bounded checks do not establish long-term reliability, fleet adoption
+or human acceptance of the terminal interaction.
+
 
 ## Native diagnostic timing follow-up
 

@@ -84,7 +84,7 @@ def manifest(files, source_revision):
 def version_files(version):
     if version == VERSION:
         return RUNTIME_FILES
-    if version == '0.1.0-preview.36':
+    if version in ('0.1.0-preview.36', '0.1.0-preview.37'):
         return PREVIEW_THIRTYSIX_FILES
     if version == '0.1.0-preview.35':
         return PREVIEW_THIRTYFIVE_FILES
