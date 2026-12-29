@@ -127,6 +127,16 @@ class CatalogueResolutionTests(unittest.TestCase):
 
 
 class PreferenceTests(unittest.TestCase):
+    def test_persistent_astra_availability_preserves_worker_effort_and_explicit_pin(self):
+        models = catalog(row("gpt-6.2-astra"), row("gpt-6.3-astra", efforts=("persistent", "xhigh")))
+        self.assertEqual(family_for_model("gpt-6.3-astra"), "astra")
+        for preference, expected in (({}, "gpt-6.3-astra"),
+                                     ({"models": {"astra": {"version": "gpt-6.2-astra"}}}, "gpt-6.2-astra")):
+            role = resolve_catalog(models, preference)["roles"]["astra-xhigh"]
+            self.assertEqual((role["model"], role["reasoning_effort"]), (expected, "xhigh"))
+        only_persistent = resolve_catalog(catalog(row("gpt-6.3-astra", efforts=("persistent",))))
+        self.assertEqual(only_persistent["roles"]["astra-xhigh"]["status"], "unavailable")
+
     def test_exact_pin_selects_hidden_catalogue_model_without_fallback(self):
         preferences = {"models": {"sol": {"version": "gpt-6.2-sol"}}}
         result = resolve_catalog(catalog(

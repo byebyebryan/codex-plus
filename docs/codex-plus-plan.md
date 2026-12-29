@@ -1,5 +1,259 @@
 # Codex Plus implementation plan
 
+## Proposal for Persistent mode and background follow-up
+
+**Source candidate, 2026-12-28 UTC.** The first three changes below are
+implemented in source. The [handoff](implementation-handoff.md) separates
+offline checks from the remaining native qualification. Audit, release
+and deployment remain separate.
+
+**Design.** With GPT-6.3 Astra and Persistent mode
+selected, ask for the outcome and the checks that prove it. The primary can
+carry the work through investigation, changes, waiting and verification
+without invoking a worker skill. Apply the same policy to any primary that
+supports this mode.
+
+Codex owns continuation. A named Plus loop such as `$adaptive-goal-loop`
+also selects rules for delegation, review and acceptance. Keep those rules
+available on request. Use Plus for independent observation, quiet filtering
+and handoffs that need a record. This proposal changes no installed behavior
+and assigns no release number.
+
+**First candidate.** Revise the monitoring guidance, reminder recap and two
+named loop skills. Keep the transport, deadlines, storage and worker pins
+stable. Defer new audit formats and further routing experiments.
+
+### What the user should experience
+
+Suppose a package takes 20 minutes to build. Decide **who should act on
+the next observation and when**. The model chooses the source, filters,
+timing and follow-up within the user's permissions and stopping condition.
+
+| Request | Proposed behavior | What the user can rely on |
+| --- | --- | --- |
+| “Build it, fix failures and verify the archive.” | Keep the selected primary on the task. Wait for the process or use native sleep and check the result in the same turn. | One continuing task, with the archive checked before declaring success. No extra reminder or worker. |
+| “Check it once in 20 minutes, then finish.” | In a Persistent turn, wait natively and inspect once. Where the turn may end and a later callback is wanted, use one Plus reminder. | State whether this turn is waiting or a separate check was registered. A queued check can run late or expire. |
+| “Keep an eye on builds in the background while I work on something else. Only flag failures.” | When independent observation is supported, use a bounded command or script watch with a useful filter. | Routine source reads can stay quiet. The same conversation can receive an update when available. A busy conversation can delay handling. |
+| “Check the connected build service until the result is final.” | During active supervision, call the configured tool normally between waits. Use a scheduled Plus inspection only for a separate background request the session permits. | Native permissions and approvals still apply. Each model inspection consumes usage. |
+| “Ask the packaging session to check the new format.” | Use an independent peer on this daemon when attribution and a receipt matter. | Distinguish queuing, receipt and acceptance or refusal. Verify the actual work separately. |
+| “Use `$luna-goal-loop` for this migration” or a named review | Honor the requested workflow and its limits. The primary still checks the integrated result. | No silent substitution or change to the primary. |
+
+Use **one path for each promised check**. A quiet observer and unrelated
+foreground work can coexist. Never sleep for a result that only a queued
+callback to that same busy turn can supply. Never schedule a second check as
+insurance. On a change of plan, inspect existing intent and receipts before
+acting. Cancelling or replacing independent work requires the corresponding
+scope. Confirm what stopped before replacing anything. If coverage is
+uncertain, report the gap.
+
+If the session requires foreground monitoring, keep the turn open. If the
+user specifically needs a check to survive interruption and that cannot be
+provided, explain the limit before promising it. A time-critical alert
+requires a delivery path with independent evidence of timely handling. This
+design offers no such guarantee.
+
+A sleeping turn can wait without spending model tokens. Each reassessment
+uses tokens. Stop at the agreed outcome, limit or loss of access. If usage
+runs out, preserve the last verified result and identify what remains when
+communication is possible. Avoid automatic model changes, worker dispatch,
+account switching and promises of an unattended restart.
+
+### Why the baseline behavior needs a change
+
+The [native long-running work guide](https://learn.chatgpt.com/docs/long-running-work)
+describes iteration and waiting within a turn. The CLI changes for
+[goal commands](https://github.com/openai/codex/pull/67314),
+[new versus resumed threads](https://github.com/openai/codex/pull/67315)
+and [steering during sleep](https://github.com/openai/codex/pull/67313)
+explain why one global feature flag cannot choose the workflow.
+
+The baseline is the [preview.37 runtime](https://github.com/byebyebryan/codex-plus/tree/e3ed6b4f8f102001db5cf04ed6808513852c33e0)
+and [published source](https://github.com/byebyebryan/codex-plus/tree/a44abd7af650d5909d268bfc8457a3cd77b202e7).
+The 0.180.0 CLI schema exposes a sleep display item, a thread's configured
+effort and a nullable goal. A sleep item alone cannot establish idle status.
+The configured model can differ from actual execution. The schema alone
+cannot prove delivery during sleep. Generate the experimental schema from
+the target binary and check `ThreadReadResponse`,
+`ThreadGoalGetResponse`, `ThreadQueueAddParams` and `TurnSteerParams` before
+native qualification. The [prior qualification](monitoring-spike-results.md)
+covered an earlier client and ordinary busy turns.
+
+- [Baseline model guidance](https://github.com/byebyebryan/codex-plus/blob/a44abd7af650d5909d268bfc8457a3cd77b202e7/codex_plus/model.py#L30-L40) directed a later check
+  to `wake_schedule` followed by a return. That conflicts with active sessions
+  that must continue supervising the task.
+- [Delivery control](../codex_plus/control.py) can admit input while the
+  caller is active with no waiting flags. [The coordinator](../codex_plus/engine.py)
+  uses `thread/queue/add`. Its own `thread/queue/start` requires an eligible
+  idle caller and the exact owned entry at the head. A native client can also
+  consume input, so retain evidence of actual consumption.
+- [The store](../codex_plus/store.py) measures reminder expiry from registration.
+  Default expiry is the earlier of due time plus 120 seconds and the configured
+  lifetime cap. An explicit valid duration can change it. Source events use
+  their own lease. Treat watch and peer deadlines separately.
+
+**Offline counterexample.** Use the fake owner and clock in
+[`EngineTests`](../tests/test_watch_engine.py). Register one default wake at
+1,200 seconds, keep the caller active with empty flags and a null goal, tick
+at due time, then make it idle at a chosen offset and tick again. Assume no
+other consumer and a clear queue. At offset zero, admit at due time and
+evaluate start on the following tick.
+
+| First observed opportunity | Coordinator result | What remains unknown |
+| --- | --- | --- |
+| 60 or 119 seconds late | Starts the queued follow-up. | Whether it acknowledges, finishes or verifies the build. |
+| Exactly 120 or 121 seconds late | Withdraws its unconsumed entry. The current list drops it and history retains it. | The build result. |
+| Approval pending or a paused goal throughout | Admission stays on hold and the pending event expires. | The build result and when the hold might lift. |
+| Earlier user entry still first at expiry | Preserves that entry and withdraws only its own. | When the earlier input will run. |
+| Entry gone with no consumption evidence | Keeps an unresolved receipt. | Whether someone consumed it. Do not replay. |
+
+A sweep at whole-second offsets 0 through 180 reproduced the boundary in
+this fixture. Real polling, other consumers and scheduling races can change
+when a start is observed. In another case, a callback started and acknowledged
+before expiry, then completed after expiry. The job still said `expired`.
+Retain the proven turn outcome.
+This is a compatibility risk in an existing queue contract, with no estimate
+of missed checks in daily use.
+
+### Native control and worker contracts
+
+Apply user restrictions, existing goal holds and conflicts before starting
+a handoff. New, resumed and forked threads can expose different controls
+on the same model. The baseline adaptive loop explicitly requested a native goal.
+Keep its review and delegation rules while adapting how it continues. Check three facts independently.
+
+1. Which continuation and waiting mechanisms does the session allow?
+2. What model and effort does reliable loaded-thread metadata show?
+3. Is there a native goal, and what is its status? Read it when available.
+
+| Situation | Proposed rule |
+| --- | --- |
+| Ordinary request, including a generic goal loop | Stay with the user's primary and effort. No implied worker, study, new goal record, or model switch. |
+| Explicit `$adaptive-goal-loop` or `$luna-goal-loop`, matching active native goal | Continue it under its existing limits. Keep the skill's owner, validation and delegation rules. Complete a real goal only after the agreed checks pass. |
+| Explicit loop, Persistent mode, no existing goal | Use the active turn. Keep the outcome and checks explicit. Report the verified result without calling a goal completion tool. An explicit request for a separate record takes precedence. |
+| Explicit loop, traditional Goals available outside Persistent mode | Retain the existing native goal setup and completion contract. |
+| User specifically asks for a separately tracked goal | Honor that request where supported and permitted. If unavailable, say so. Never present a checklist or a Persistent turn as a created goal. |
+| Different active goal, paused, blocked or limited goal, or contradictory evidence | Preserve it. Surface the conflict or limit. Never replace, resume or bypass it to start a handoff. |
+| Mode or controls cannot be established | Avoid guessing from the model name, host default or absence of tools. Continue independently authorized direct work where possible. Report unmet tracking or worker requirements. |
+
+Skill behavior and runtime delivery have different evidence requirements.
+If Persistent mode is confirmed and a surface has no goal controls, keep
+the requested workflow in the turn when allowed. Say when a separate record
+cannot be checked or created. A worker-only setup needs no monitoring
+installation.
+
+For delivery, a valid `goal: null` response passes the goal check. An error,
+missing field, unknown state or wrong identity still holds delivery.
+Respect the exact loaded owner, direct-input capability, approval and
+user-input waits and queue order.
+Preserve existing handling for unavailable peer history and goal signals.
+A peer without a goal can still be working on a long task. Use observable
+phase, requests for input, replies and progress only where supported. Never
+infer task success from a null goal or an idle peer.
+
+Keep the seven worker workflows and four current role identities. Named tasks
+remain bounded. Luna-only stays Luna-only. Adaptive assignments keep current
+eligibility, opt-ins, exclusions, study ownership and review. Do not enroll
+ordinary primary work or change an open study. Keep the selected model when a
+newer version appears. A managed worker refresh is separate.
+Astra 6.3 as primary does not retune `astra-xhigh` or select Persistent effort
+for a child. Leave reports and their publisher independent.
+
+### What to change first
+
+1. **Clarify how to wait.** Revise the shared MCP instructions, relevant tool
+   descriptions in [the model interface](../codex_plus/model.py) and the
+   [daily guide](daily-use.md) together. Remove unconditional
+   advice to return or avoid foreground checks. Explain the independent option,
+   the cost of scheduled inspections and the deadline at registration. Keep
+   observation strategy with the model. No new tools, queue methods or timers.
+2. **Make missed checks visible.** Use the existing list tools for recaps
+   and questions about past reminders. Use `wake_list` for current work and
+   `wake_list(scope="history")` for relevant settled outcomes. Flag partial
+   pages and stale evidence.
+   Keep settled entries out of the active count. Describe a known expiry
+   before admission, a confirmed withdrawal, an explicit cancellation, a
+   consumed turn and an uncertain outcome separately. Use the recorded reason
+   only. Surface recent relevant misses even when current is empty. Never infer
+   that a busy thread caused a miss from timestamps alone.
+   For example, “The check expired in the queue. No follow-up started.
+   The archive status is still unknown.” No automatic retry or new alert.
+3. **Adapt both named loop skills.** Update setup and closeout together
+   in the [adaptive](../skills/adaptive-goal-loop/SKILL.md) and
+   [Luna](../skills/luna-goal-loop/SKILL.md) workflows. Update the
+   [worker guide](workers.md) and any prompts implying mandatory goal tools.
+   Keep ordinary tasks and role files unchanged. Check both skills with and
+   without the monitoring runtime. Do not reopen the routing experiments.
+4. **Keep audit work separate.** The existing resolver recognizes
+   `gpt-6.3-astra`, and scoped usage can retain `persistent`. The preview.37
+   [direct-worker census](https://github.com/byebyebryan/codex-plus/blob/a44abd7af650d5909d268bfc8457a3cd77b202e7/codex_plus/daily_audit_routing.py#L475-L483) restricts
+   exported model and effort labels. It can group new values under
+   `other_model` and `other_effort`. This does not describe primary usage.
+   If exact new labels are needed, use a versioned export that retains strict
+   validation and v1–v3 replay. Preserve unknowns, partial turns and original
+   time windows. Never rewrite old aggregates or count a long turn as a series
+   of independent user requests.
+
+### How to read reminder receipts
+
+Use event and turn evidence before the registration label. For a general
+recap, inspect the first history page when the current page indicates
+settled entries. Mention only outcomes relevant to the request. For a named
+check, follow history cursors until found or the read budget ends. Report any
+gap. Deduplicate by registration across views. Include `watch_list` and
+`message_status` in a general recap. History sorts active entries before
+settled entries. If the first page has only active entries, page within
+the read budget or flag incomplete coverage. Do not claim an empty history.
+
+| Evidence | Meaning for the user |
+| --- | --- |
+| Linked turn or proven consumption | Report the observed start, acknowledgement and terminal state independently, even if the registration expired or was cancelled later. An incomplete, failed or interrupted check needs attention. |
+| Ambiguous admission, lost start reply, missing entry without confirmation, conflicting evidence or unknown withdrawal | State what is known and what is missing. Preserve uncertainty. Do not submit again. |
+| Explicit cancellation, no consumption and confirmed cleanup or no admission | Stopped by request. Keep it out of the missed-check count. |
+| Expired, exact pending entry confirmed withdrawn, no start | Queued, then withdrawn without a follow-up turn. |
+| Pending event expired before admission | The update never entered the queue. |
+| No emission recorded or incomplete source coverage | No event observed in the available evidence. Do not infer a cause or task outcome. |
+
+Retain `event_ack` for one uniquely identified incoming event. A status read
+cannot acknowledge it. An explicit stop cancels the selected supervision
+and forbids renewal or replacement. Esc interrupts foreground work. An
+independently registered watch retains its own bounds. Re-read receipts after
+compaction, interruption or a mode switch. Never silently replay uncertain
+delivery, redirect to another owner, or restart the observed job.
+
+### Alternatives and decision points
+
+- **Longer default expiry** increases the chance of a later start but cannot
+  wake an active turn. It can make stale work run after the user has moved on.
+  Keep per-request bounds and the current default.
+- **Automatic steering** writes [user input into the active turn](https://learn.chatgpt.com/docs/app-server).
+  A turn ID precondition cannot establish authority or separate multiple
+  simultaneous event acknowledgements. Preserve the native user steering path.
+  Do not inject observation text into history or interrupt the caller.
+- **Reading events during active work** may merit a separate proposal if
+  a real workflow needs both quiet filtering and prompt consumption. Today
+  `watch_inspect` provides receipts and source details. It cannot drain events.
+  First establish that a foreground script or native tool wait is insufficient.
+  Any future design must prevent duplicate queued and in-turn handling,
+  preserve occurrence IDs, and handle interruption and lost acknowledgements.
+  Defer that transport decision until the need is demonstrated.
+
+### Acceptance before considering a release
+
+| Check | Required evidence |
+| --- | --- |
+| Workflow selection | Ordinary work and a generic loop create no worker or Plus wake. Native waiting creates no duplicate registration. A distinct background request gets one bounded registration only where permitted. |
+| Worker compatibility | Test fresh, resumed and forked capability combinations, absent tools, worker-only use, explicit tracking, conflicting goals and interrupted closeout. Validate roles and skill metadata separately from monitoring. |
+| Queue and recap | Reproduce the timing table, shortened lifetime cap, explicit window, earlier human input, cancellation on both sides of admission, late completion, lost replies and owner change. Verify exact receipts, pagination and no unsolicited retry or steering. |
+| Independent observation | Quiet repeated command reads cause no model turn. Test a source event, lease end and explicit stop. A scheduled MCP inspection uses native approval. Peer receipt, acknowledgement, turn outcome and external result remain distinct. |
+| Native qualification | After separate authorization, use short synthetic tasks in disposable conversations on the intended CLI and owner. Observe actual steering during sleep, a queued update while busy, return to idle and Esc. Check for remaining fixture input and owned processes. Keep human UX acceptance separate. |
+
+Run inventory, focused suites, full fixtures and whitespace checks on the
+selected source before release. Keep private traces out of source. Retain
+the previous component selections and journals. On regression, revert only
+the affected guidance or component through its configuration owner and verify
+fresh discovery. Preserve running sessions and uncertainty. Publication,
+managed pins, live rollout and any study are separate decisions.
+
 ## Opt-in pilot for adaptive work with an Astra primary
 
 **Decision to test.** Preview.27 lets an Astra primary work directly or delegate

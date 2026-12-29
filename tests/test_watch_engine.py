@@ -1,4 +1,5 @@
 import base64
+from contextlib import closing
 import json
 from pathlib import Path
 import sys
@@ -9,7 +10,7 @@ from unittest.mock import patch, Mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from codex_plus.engine import Engine
 from codex_plus.native import RpcError, Client
-from codex_plus.store import Store
+from codex_plus.store import Store, wake_duration
 from codex_plus.access import resolve as source_permissions
 
 
@@ -435,20 +436,110 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(receipt['start_state'], 'withdrawn')
         self.assertFalse(any(method == 'thread/queue/start' for method, _ in self.backend.calls))
 
-    def test_long_reminder_waits_for_due_and_busy_owner_within_delivery_window(self):
-        from codex_plus.store import wake_duration
-        timer = self.store.create('wake', {'after': 600, 'duration': wake_duration(600), 'prompt': 'fixture'})
+    def test_busy_reminder_can_start_only_before_the_registered_deadline(self):
+        # First eligible idle tick, configured lifetime cap, explicit duration, start.
+        for late, cap, duration, starts in (
+                (60, 86400, None, True), (119, 86400, None, True),
+                (120, 86400, None, False), (121, 86400, None, False),
+                (19, 1220, None, True), (20, 1220, None, False),
+                (121, 86400, 1500, True), (300, 86400, 1500, False)):
+            now = 100
+            backend = Backend(self.binding)
+            backend.runtime = {'type': 'active', 'activeFlags': []}
+            path = self.root / f'{late}-{cap}-{duration}'
+            with (self.subTest(late=late, cap=cap, duration=duration),
+                  closing(Store(path, clock=lambda: now, monotonic=lambda: now)) as store,
+                  closing(Engine(store, self.binding, backend, monotonic=lambda: now)) as engine):
+                timer = store.create('wake', {'after': 1200, 'duration': wake_duration(1200, duration, cap),
+                                              'prompt': 'Check the archive'})
+                engine.tick(receive=False)
+                self.assertEqual(store.events(timer), [])
+                now += 1200
+                engine.tick(receive=False)
+                event, = store.events(timer)
+                self.assertEqual(event['delivery'], 'native_queued')
+                self.assertIsNone(event['turn_id'])
+                backend.runtime = {'type': 'idle'}
+                now += late
+                engine.tick(receive=False)
+                receipt, = store.events(timer)
+                self.assertEqual(receipt['start_state'], 'started' if starts else 'withdrawn')
+                self.assertEqual(bool(receipt['turn_id']), starts)
+                self.assertFalse(receipt['acknowledged'])
+                self.assertIsNone(receipt['turn_outcome'])
+                self.assertEqual(store.registration_page('wake')['matching'], int(starts))
+                self.assertEqual(store.registration_page('wake', scope='history')['matching'], 1)
+                self.assertEqual(backend.queue, [])
+                writes = [name for name, _ in backend.calls if name in (
+                    'thread/queue/add', 'thread/queue/start', 'thread/queue/delete',
+                    'turn/steer', 'turn/interrupt', 'thread/goal/set')]
+                self.assertEqual(writes, ['thread/queue/add', 'thread/queue/start' if starts else 'thread/queue/delete'])
+
+    def test_busy_reminder_expiry_preserves_earlier_human_input(self):
+        timer = self.store.create('wake', {'after': 0, 'duration': 120, 'prompt': 'Check the archive'})
+        earlier = {'id': 'first', 'clientUserMessageId': 'human', 'input': []}
+        self.backend.queue.append(earlier)
         self.backend.runtime = {'type': 'active', 'activeFlags': []}
         self.tick()
-        self.assertEqual(self.store.events(timer), [])
-        self.now += 600; self.tick()
-        self.assertEqual(len(self.store.events(timer)), 1)
-        self.assertFalse(any(method == 'thread/queue/start' for method, _ in self.backend.calls))
-        self.now += 60
+        self.now += 119
         self.backend.runtime = {'type': 'idle'}
         self.tick()
-        self.assertTrue(any(method == 'thread/queue/start' for method, _ in self.backend.calls))
-        self.assertEqual(len(self.store.events(timer)), 1)
+        self.assertEqual(len(self.backend.queue), 2)
+        self.now += 1
+        self.tick()
+        self.assertEqual(self.backend.queue, [earlier])
+        event, = self.store.events(timer)
+        self.assertEqual(event['withdraw_state'], 'withdrawn')
+        self.assertFalse(any(method == 'thread/queue/start' for method, _ in self.backend.calls))
+
+    def test_sleep_display_and_persistent_effort_never_replace_delivery_controls(self):
+        timer = self.store.create('wake', {'after': 0, 'duration': 120, 'prompt': 'Check the archive'})
+        self.backend.runtime = {'type': 'active', 'activeFlags': []}
+        original = self.backend.call
+        def read(method, params, **kwargs):
+            result = original(method, params, **kwargs)
+            if method == 'thread/read':
+                result['thread'].update(model='gpt-6.3-astra', reasoningEffort='persistent',
+                    turns=[{'status': 'inProgress', 'items': [{'type': 'sleep'}]}])
+            if method == 'thread/goal/get':
+                return goal_response
+            return result
+        self.backend.call = read
+        for goal_response in ({}, {'goal': {'threadId': 'another', 'status': 'active'}},
+                              {'goal': {'threadId': 'fixture-thread', 'status': 'unknown'}}):
+            self.tick()
+            self.assertEqual(self.store.job(timer)['control_reason'], 'goal_unknown')
+            self.assertEqual(self.backend.queue, [])
+            self.now += 1
+        goal_response = {'goal': None}
+        self.tick()
+        self.now += 1
+        self.tick()
+        self.assertEqual(len(self.backend.queue), 1)
+        event, = self.store.events(timer)
+        self.assertEqual(event['delivery'], 'native_queued')
+        self.assertIsNone(event['turn_id'])
+        self.assertFalse(any(method == 'thread/queue/start' for method, _ in self.backend.calls))
+
+    def test_approval_and_goal_holds_allow_expiry_without_admission(self):
+        for flag, goal, reason in (('waitingOnApproval', None, 'runtime_waiting_or_unknown'),
+                                   ('waitingOnUserInput', None, 'runtime_waiting_or_unknown'),
+                                   (None, 'paused', 'goal_paused'), (None, 'blocked', 'goal_blocked'),
+                                   (None, 'budgetLimited', 'goal_budgetLimited'),
+                                   (None, 'usageLimited', 'goal_usageLimited')):
+            with self.subTest(flag=flag, goal=goal):
+                self.backend.runtime = {'type': 'active', 'activeFlags': [flag] if flag else []}
+                self.backend.goal = {'threadId': 'fixture-thread', 'status': goal} if goal else None
+                timer = self.store.create('wake', {'after': 0, 'duration': 2, 'prompt': 'Check the archive'})
+                self.tick()
+                self.assertEqual(self.store.job(timer)['control_reason'], reason)
+                self.now += 2
+                self.tick()
+                event, = self.store.events(timer)
+                self.assertEqual(event['delivery'], 'expired')
+                self.assertIsNone(event['native_id'])
+                self.now += 1
+        self.assertFalse(any(method.startswith('thread/queue/') for method, _ in self.backend.calls))
 
     def test_pending_notice_expires_without_native_connection(self):
         job = self.store.create('watch', {**self.spec, 'notify_end': True})

@@ -537,7 +537,9 @@ class ModelTests(unittest.TestCase):
             with patch('codex_plus.cli.ensure_coordinator') as start:
                 self.assertIn('Reassess the existing fixture', api.call('wake_list', {}))
                 start.assert_not_called()
-            api.call('wake_cancel', {'wake': 't1'})
+            stopped = api.call('wake_cancel', {'wake': 't1'})
+            self.assertIn('Cancelled reminder intent t1', stopped)
+            self.assertIn('wake_list', stopped)
             self.assertEqual(api.store.jobs()[0]['intent'], 'cancelled')
             self.assertEqual(api.store.events(), [])
 
@@ -549,6 +551,10 @@ class ModelTests(unittest.TestCase):
                 self.assertEqual(job['spec']['duration'], duration)
                 self.assertAlmostEqual(job['expires'] - job['due'], duration - after)
                 self.assertIn('delivery window', text)
+                self.assertIn(f'{duration} seconds from registration', text)
+                self.assertIn('expire before starting', text)
+            tiny = api.call('wake_schedule', {'after': 999.9999, 'prompt': 'Near the cap.'})
+            self.assertIn('under 0.001 seconds after due', tiny)
             api.call('wake_schedule', {'after': 600, 'duration': 650, 'prompt': 'Explicit window.'})
             self.assertEqual(api.store.jobs()[-1]['spec']['duration'], 650)
             before = len(api.store.jobs())
@@ -557,6 +563,180 @@ class ModelTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     api.call('wake_schedule', {**args, 'prompt': 'Invalid.'})
             self.assertEqual(len(api.store.jobs()), before)
+
+    def test_reminder_history_explains_misses_and_stops_even_when_current_is_empty(self):
+        with self.api() as api:
+            api.store.clock = lambda: 100
+            expected = {}
+            for case, status in (
+                    ('no emission', 'No reminder event recorded'),
+                    ('held', 'expired before queue admission'),
+                    ('queued', 'withdrawn without a follow-up turn'),
+                    ('stopped early', 'Stopped by request'),
+                    ('stopped pending', 'Stopped by request before queue admission'),
+                    ('stopped queued', 'Stopped by request. Queued input withdrawn')):
+                job = api.store.create('wake', {'after': 0, 'duration': 20, 'prompt': case})
+                ref = api._remember('wake', job)
+                expected[ref] = (case, status)
+                if case not in ('no emission', 'stopped early'):
+                    event = api.store.emit(job, case, 'wake')
+                    if case.endswith('queued'):
+                        api.store.admitted(event, 'native-' + event)
+                if case.startswith('stopped'):
+                    api.store.cancel(job)
+                else:
+                    api.store.expire(job)
+                if case.endswith('queued'):
+                    api.store.withdrawal(event, 'withdrawn', 'exact pending entry removed')
+            api.store.clock = lambda: 140
+            before = api.store.jobs(), api.store.events()
+            with patch('codex_plus.cli.ensure_coordinator') as start:
+                current = api.call('wake_list', {})
+                self.assertIn('Showing 0 of 0 current reminders; 6 total', current)
+                self.assertIn('scope=history', current)
+                self.assertNotIn('> held', current)
+                history = api.call('wake_list', {'scope': 'history'})
+                start.assert_not_called()
+            for ref, (case, status) in expected.items():
+                with self.subTest(case=case):
+                    receipt = history.split(ref + ': cached intent ')[1].splitlines()
+                    self.assertEqual(receipt[1], '> ' + case)
+                    self.assertIn(status, receipt[2])
+            self.assertNotIn('busy', history)
+            self.assertEqual(before, (api.store.jobs(), api.store.events()))
+
+    def test_separate_notice_cannot_stand_in_for_a_missing_reminder(self):
+        with self.api() as api:
+            job = api.store.create('wake', {'after': 1, 'duration': 2, 'prompt': 'Check the archive',
+                                            'notify_end': True})
+            api.store.expire(job)
+            notice, = api.store.events(job)
+            self.assertEqual(notice['kind'], 'lifecycle')
+            api.store.admitted(notice['id'], 'native-notice')
+            api.store.link_turn(notice['id'], TURN_B)
+            api.store.turn_completed(TURN_B, 'completed')
+            text = api.call('wake_list', {'scope': 'history'})
+            self.assertIn('No reminder event recorded', text)
+            self.assertIn('Separate notice delivery native_queued; turn completed', text)
+            self.assertNotIn('Follow-up started', text)
+
+    def test_reminder_history_keeps_linked_turn_evidence_after_expiry(self):
+        with self.api() as api:
+            api.store.clock = lambda: 100
+            job = api.store.create('wake', {'after': 0, 'duration': 20, 'prompt': 'Verify archive'})
+            event = api.store.emit(job, 'Verify archive', 'wake')
+            api.store.admitted(event, 'native-' + event)
+            api.store.link_turn(event, TURN_B)
+            api.store.acknowledge(event)
+            api.store.clock = lambda: 121
+            api.store.expire(job)
+            api.store.withdrawal(event, 'consumed', 'turn preserved')
+            running = api.call('wake_list', {})
+            self.assertIn('Follow-up started.', running)
+            self.assertIn('outcome unknown', running)
+            api.store.turn_completed(TURN_B, 'completed')
+            self.assertNotIn('Verify archive', api.call('wake_list', {}))
+            history = api.call('wake_list', {'scope': 'history'})
+            for expected in ('cached intent expired', 'Follow-up started.', 'turn completed',
+                             'handling acknowledged', 'Verify the task result separately'):
+                self.assertIn(expected, history)
+            self.assertNotIn('without a follow-up turn', history)
+            api.store.withdrawal(event, 'withdrawn', 'conflicting receipt')
+            conflict = api.call('wake_list', {'scope': 'history'})
+            self.assertIn('Conflicting delivery receipts', conflict)
+            self.assertIn('turn completed', conflict)
+            self.assertNotIn('without a follow-up turn', conflict)
+
+    def test_late_turn_evidence_reopens_attention_after_confirmed_withdrawal(self):
+        with self.api() as api:
+            job = api.store.create('wake', {'after': 0, 'duration': 20, 'prompt': 'Verify archive'})
+            event = api.store.emit(job, 'Verify archive', 'wake')
+            api.store.admitted(event, 'native-' + event)
+            api.store.expire(job)
+            api.store.withdrawal(event, 'withdrawn', 'exact pending entry removed')
+            self.assertNotIn('Verify archive', api.call('wake_list', {}))
+            api.store.link_turn(event, TURN_B)
+            api.store.acknowledge(event)
+            before = api.store.event(event)
+            current = api.call('wake_list', {})
+            self.assertIn('Conflicting delivery receipts', current)
+            self.assertIn('Final outcome unknown', current)
+            self.assertIn('Do not resend', current)
+            self.assertEqual(api.store.event(event), before)
+            api.store.turn_completed(TURN_B, 'failed')
+            failed = api.call('wake_list', {})
+            self.assertIn('turn failed', failed)
+            self.assertNotIn('Cancel to close attention', failed)
+            api.store.cancel(job)
+            cancelled = api.call('wake_list', {})
+            self.assertIn('Conflicting delivery receipts', cancelled)
+            self.assertIn('turn failed', cancelled)
+            self.assertNotIn('Follow-up needs attention', cancelled)
+
+    def test_recap_reads_counts_rows_and_receipts_from_one_snapshot(self):
+        with self.api() as api, closing(Store(api.state)) as writer:
+            job = api.store.create('wake', {'after': 0, 'duration': 20, 'prompt': 'Verify archive'})
+            api.store.emit(job, 'Verify archive', 'wake')
+            writes = []
+            def expire_after_count(query):
+                if not writes and 'SELECT j.* FROM jobs' in query:
+                    writer.expire(job)
+                    writes.append(job)
+            api.store.db.set_trace_callback(expire_after_count)
+            try:
+                page = api.call('wake_list', {})
+            finally:
+                api.store.db.set_trace_callback(None)
+            self.assertEqual(writes, [job])
+            self.assertIn('Showing 1 of 1 current reminders', page)
+            self.assertIn('Delivery pending', page)
+            self.assertNotIn('expired before queue admission', page)
+            self.assertIn('scope=history', api.call('wake_list', {}))
+            history = api.call('wake_list', {'scope': 'history'})
+            self.assertIn('expired before queue admission', history)
+
+    def test_reminder_uncertainty_survives_cancellation_without_resubmission(self):
+        with self.api() as api:
+            for start, withdrawal, expected in (
+                    ('pending', 'none', 'Neither withdrawal nor consumption confirmed'),
+                    ('unknown', 'none', 'start unconfirmed'),
+                    ('not_in_queue', 'none', 'Consumption unknown'),
+                    ('pending', 'not_pending', 'Consumption unknown'),
+                    ('pending', 'unknown', 'Withdrawal unresolved')):
+                with self.subTest(start=start, withdrawal=withdrawal):
+                    prompt = start + '/' + withdrawal
+                    job = api.store.create('wake', {'after': 0, 'duration': 120, 'prompt': prompt})
+                    event = api.store.emit(job, prompt, 'wake')
+                    api.store.admitted(event, 'native-' + event)
+                    api.store.db.execute('UPDATE events SET start_state=? WHERE id=?', (start, event))
+                    api.store.cancel(job)
+                    api.store.withdrawal(event, withdrawal, '')
+                    text = api.call('wake_list', {})
+                    self.assertIn('> ' + prompt, text)
+                    self.assertIn(expected + '.', text.split('> ' + prompt + '\n')[1].splitlines()[0])
+                    self.assertNotIn('Stopped by request', text)
+            self.assertEqual(len(api.store.events()), 5)
+            self.assertFalse(any(method.startswith('thread/queue/') for method, _ in self.backend.calls))
+
+    def test_reminder_history_pages_past_active_entries_with_stable_references(self):
+        with self.api() as api:
+            def register(prompt):
+                return api.store.create('wake', {'after': 0, 'duration': 120, 'prompt': prompt})
+            expired = register('Past check')
+            api.store.emit(expired, 'Past check', 'wake')
+            api.store.expire(expired)
+            register('Active check')
+            current = api.call('wake_list', {})
+            first = api.call('wake_list', {'scope': 'history', 'limit': 1})
+            for text in (current, first):
+                self.assertIn('t1: cached intent active', text)
+                self.assertNotIn('Past check', text)
+            self.assertIn('Partial page', first)
+            cursor = first.split('next_cursor: ')[1].splitlines()[0]
+            last = api.call('wake_list', {'scope': 'history', 'limit': 1, 'cursor': cursor})
+            self.assertIn('t2: cached intent expired', last)
+            self.assertIn('expired before queue admission', last)
+            self.assertNotIn('next_cursor', last)
 
     def test_reminder_recap_bounds_settled_history_without_scanning_all_jobs_or_events(self):
         with self.api() as api:
@@ -568,8 +748,11 @@ class ModelTests(unittest.TestCase):
                 'prompt': 'Check the pending build'})
             with (patch.object(api.store, 'jobs', side_effect=AssertionError('unbounded jobs')),
                  patch.object(api.store, 'events', side_effect=AssertionError('unbounded events')),
+                 patch.object(api.store, 'renewals', side_effect=AssertionError('unrelated watch renewals')),
+                 patch.object(api.store, 'recent_renewals', side_effect=AssertionError('watch renewal page')),
                  patch('codex_plus.cli.ensure_coordinator') as start):
                 text = api.call('wake_list', {})
+                api.call('wake_list', {'scope': 'history', 'limit': 1})
                 start.assert_not_called()
             self.assertIn('Check the pending build', text)
             self.assertNotIn('Settled synthetic check', text)
@@ -649,7 +832,7 @@ class ModelTests(unittest.TestCase):
             for outcome in ('None', 'failed', 'interrupted'):
                 self.assertIn('Callback ' + outcome, text)
             self.assertNotIn('Callback completed', text)
-            self.assertIn('Follow-up turn pending or outcome unknown', text)
+            self.assertIn('Follow-up started. Final outcome unknown.', text)
             self.assertIn('Follow-up needs attention: failed', text)
             self.assertIn('Follow-up needs attention: interrupted', text)
             self.assertIn('Showing 3 of 3 current reminders; 4 total', text)
@@ -703,7 +886,7 @@ class ModelTests(unittest.TestCase):
                     text = api.call('wake_list', {})
                     self.assertIn(prompt, text)
                     self.assertIn('cached intent cancelled', text)
-                    self.assertIn('Follow-up turn pending or outcome unknown', text)
+                    self.assertIn('Follow-up started. Final outcome unknown.', text)
                     self.assertEqual(api.store.event(event)['withdraw_state'], 'consumed')
                     api.store.turn_completed(turn, outcome)
                     self.assertNotIn(prompt, api.call('wake_list', {}))
@@ -742,7 +925,12 @@ class ModelTests(unittest.TestCase):
             event = api.store.notice(uncertain, 'synthetic failure')
             api.store.cancel(uncertain)
             api.store.db.execute("UPDATE events SET delivery='uncertain' WHERE id=?", (event,))
-            current = api.call('watch_list', {})
+            with (patch.object(api.store, 'renewals', side_effect=AssertionError('all renewals')),
+                  patch.object(api.store, 'recent_renewals', wraps=api.store.recent_renewals) as renewals,
+                  patch.object(api.store, 'recent_events', wraps=api.store.recent_events) as events):
+                current = api.call('watch_list', {})
+                renewals.assert_called_once_with([active['id'], uncertain])
+                self.assertCountEqual([c.args for c in events.call_args_list], [(active['id'],), (uncertain,)])
             self.assertIn('w1:', current)
             self.assertIn('unresolved fixture', current)
             self.assertNotIn('ended-', current)
@@ -772,6 +960,32 @@ class ModelTests(unittest.TestCase):
             child = api.store.request_renewal(parent['id'], parent['spec'])
             ref = api._remember('watch', child)
             self.assertIn('renewal pending', api.call('watch_inspect', {'watch': ref}))
+
+    def test_watch_recap_bounds_renewals_per_parent_and_keeps_pending_first(self):
+        with self.api() as api:
+            peer, _ = self.discover(api)
+            for i in range(2):
+                api.call('watch_start', {'peer': peer, 'followup': 'watch', 'label': f'Run {i}'})
+            first, second = api.store.jobs()
+            attempts = []
+            for now in range(100, 104):
+                api.store.clock = lambda: now
+                attempts.append(api.store.request_renewal(first['id'], first['spec']))
+                api.store.expire_renewals([attempts[-1]])
+            api.store.clock = lambda: 99  # An older pending attempt still takes precedence.
+            pending = api.store.request_renewal(first['id'], first['spec'])
+            other = api.store.request_renewal(second['id'], second['spec'])
+            page = cli.inspection(api.store, watches={'scope': 'current'})
+            rows = page['renewals']
+            self.assertEqual([row['new_id'] for row in rows if row['parent_id'] == first['id']],
+                             [pending, attempts[-1], attempts[-2]])
+            self.assertEqual([row['new_id'] for row in rows if row['parent_id'] == second['id']], [other])
+            self.assertTrue(all('spec' not in row for row in rows))
+            text = api.call('watch_list', {})
+            self.assertEqual(text.count('renewal pending'), 2)
+            self.assertEqual(text.count('renewal expired'), 2)
+            self.assertIn('Additional renewal attempts retained: 2.', text)
+            self.assertEqual(len(api.store.renewals(first['id'])), 5)
 
     def test_sender_cancels_only_its_outgoing_intent_and_retains_handling_receipts(self):
         with self.api(allowed={A,B}) as api:
@@ -948,6 +1162,17 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(len(replies), 2)
         self.assertEqual(replies[0]['result']['instructions'], MODEL_GUIDANCE)
         tools = replies[1]['result']['tools']
+        instructions = ' '.join(MODEL_GUIDANCE.split())
+        for phrase in ('selected primary and effort', 'Persistent mode', 'keep this turn open',
+                       'native sleep', 'one path per promised check', 'when the session permits returning',
+                       'wake_list(scope="history")', 'Deduplicate by reference'):
+            self.assertIn(phrase, instructions)
+        for obsolete in ('return now', 'no foreground polling', 'do not sleep'):
+            self.assertNotIn(obsolete, instructions)
+        descriptions = {tool['name']: tool['description'] for tool in tools}
+        self.assertIn('this turn may end', descriptions['wake_schedule'])
+        self.assertIn('independent', descriptions['watch_start'])
+        self.assertIn('even when current is empty', descriptions['wake_list'])
         watch = next(t for t in tools if t['name'] == 'watch_start')
         self.assertEqual(watch['inputSchema']['properties']['duration']['maximum'], 120)
         for tool in tools:

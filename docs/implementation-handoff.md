@@ -1,5 +1,30 @@
 # Implementation handoff
 
+**Source candidate · 2026-12-28 UTC.** The
+[Persistent mode proposal](codex-plus-plan.md#proposal-for-persistent-mode-and-background-follow-up)
+is implemented in the [monitoring instructions](../codex_plus/model.py),
+[daily guide](daily-use.md) and both named [worker loops](workers.md#persistent-mode-and-native-goals).
+Active supervision stays in the turn. For a separate check, read the
+registration window and consult history for missed reminders. A linked turn
+can still finish after expiry. The named loops keep the selected primary and
+respect existing goals, including holds. Ordinary work activates neither loop.
+
+The [model fixtures](../tests/test_model.py) cover recap and pagination.
+Each page reads its counts, registrations and receipts from one database
+snapshot, even if a coordinator expires a reminder during the read. Watch
+pages load up to three renewal receipts per listed watch, pending first.
+A turn linked after a confirmed withdrawal brings the reminder back to
+the current list so the conflict can be reviewed without resubmission.
+The [fake owner](../tests/test_watch_engine.py) starts a delayed check at
+119 seconds past due and withdraws the pending input at 120 under the
+default window. Worker checks cover loaded selection, pinned effort and
+the instructions in a standalone archive. These are offline checks. They
+cannot establish how a model will choose tools or how the native client
+handles sleep, steering, Esc and queued input together. The short native
+trial in the plan requires separate authorization. Queue methods, the database schema,
+default timings, role pins, studies and audit formats are unchanged.
+No release number, deployment or installed behavior change is implied.
+
 Preview.30 keeps a continuing goal in the routing study that enrolled it,
 recovers usage attribution after a failed turn, and checks native execution
 evidence when reporting Luna handoffs. Native qualification covered all four

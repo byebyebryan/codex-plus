@@ -245,20 +245,28 @@ def inspection(store: Store, job_id: str | None = None, *, watches=None, wakes=N
     if watches is not None and wakes is not None:
         raise ValueError('choose watch or reminder history')
     info = coordinator_info(store.root)
-    attempts = store.renewals()
-    target = job_id
-    if job_id:
-        try:
-            store.job(job_id)
-        except ValueError:
-            target = store.renewal(job_id)['parent_id']
-        attempts = [row for row in attempts if (row['new_id'] == job_id if target != job_id else row['parent_id'] == target)]
-    page = (store.watch_page(**watches) if watches is not None else
-            store.registration_page('wake', **wakes) if wakes is not None else None)
-    jobs = page['registrations'] if page is not None else [store.job(target)] if target else store.jobs()
-    if page is not None:
-        selected = {job['id'] for job in jobs}
-        attempts = [row for row in attempts if row['parent_id'] in selected]
+    page = None
+    if watches is not None or wakes is not None:
+        # Pin counts, rows and their receipts to the same WAL snapshot without
+        # reserving the writer. The model updates its reference cache later.
+        with store.transaction(immediate=False):
+            page = (store.watch_page(**watches) if watches is not None else
+                    store.registration_page('wake', **wakes))
+            jobs = page['registrations']
+            events = [event for job in jobs for event in store.recent_events(job['id'])]
+            attempts = store.recent_renewals([job['id'] for job in jobs]) if watches is not None else []
+    else:
+        target = job_id
+        if job_id:
+            try:
+                store.job(job_id)
+            except ValueError:
+                target = store.renewal(job_id)['parent_id']
+        jobs = [store.job(target)] if target else store.jobs()
+        events = store.events(target)
+        attempts = store.renewals(target)
+        if target != job_id:
+            attempts = [row for row in attempts if row['new_id'] == job_id]
     if info is None:
         for job in jobs:
             if job['source_state'] in ('starting', 'running', 'stop_requested'):
@@ -267,7 +275,7 @@ def inspection(store: Store, job_id: str | None = None, *, watches=None, wakes=N
     return {'coordinator': {'state': 'running' if info else 'offline',
             'generation': info['generation'] if info else None},
         'destination': binding(store.root), 'registrations': jobs,
-        'events': [event for job in jobs for event in store.recent_events(job['id'])] if page is not None else store.events(target),
+        'events': events,
         'renewals': attempts, 'page': {k: v for k, v in page.items() if k != 'registrations'} if page is not None else None,
         'source_receipts_may_be_stale': info is None}
 

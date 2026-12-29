@@ -2,26 +2,29 @@
 
 # Watches and reminders
 
-You can leave a job running and keep working in the same Codex conversation.
-Tell Codex what would change your next step. That might be an export finishing,
-a service coming back online, or another agent asking for input.
+> Build the archive, fix any failures and check that it unpacks.
 
-> Watch the export pipeline in CI. Tell me when the archive is ready, a test
-> fails, or the run needs input.
+For work like this, stay with your selected primary. In Persistent mode it
+can wait for the process, inspect the result and continue in the same turn.
+It needs no Plus registration or worker. Say what would count as done and
+when to stop.
 
-This follows a pattern from background monitoring in Claude Code. A command
-or script handles the routine reads without using model turns. You hear back
-in this thread when one of your conditions is met.
+> Watch the export pipeline in the background while we work on the importer.
+> Only flag failures or a request for input.
 
-> Check the export pipeline once in 20 minutes. Is the archive ready?
+For independent observation, Plus can run a command or script that filters
+routine reads without using a model turn for each one. This follows the
+background monitoring pattern in Claude Code. A useful change can reach
+the same conversation, though an active turn can delay handling.
 
-Use a reminder for one later check. When Codex runs it, you get the status it
-finds, even if the pipeline is still running.
+**Source preview.** The guidance for Persistent mode and missed reminders
+here applies to the source candidate. Installed previews can give different
+advice. The current session determines which waiting options are available.
 
 ## Choose a follow-up
 
 - **[Watch a run](#read-a-command-or-script)** Follow a log or status endpoint with a command or script.
-- **[Check once later](#check-again-later)** Ask Codex to return to this conversation for one check after a delay.
+- **[Check once later](#check-again-later)** Wait in this turn or arrange a separate reminder when the session permits it.
 - **[Watch a session](#watch-another-session)** Follow another open session on the same daemon. Ask for an update when that agent needs input.
 - **[Schedule an MCP inspection](#inspect-a-configured-mcp-source)** Use a tool already connected to the session. Each inspection uses a model turn.
 
@@ -50,8 +53,8 @@ boundaries.
 
 Routine reads and phase changes can stay quiet. If you need to take over a
 file, ask the other agent to tell you when it has finished editing. A session
-can sit idle with work still open, and accepting a message only records its
-agreement to the request.
+can be idle or have no native goal with work still open. Accepting a message
+only records agreement to the request.
 
 ## Watch an endpoint or inspect through MCP
 
@@ -67,10 +70,11 @@ authorized private reference for credentials.
 
 ### Inspect a configured MCP source
 
-If the source is available through MCP, Codex schedules a native turn and
-calls the tool over its ordinary approved connection. Each check uses model
-time. Say “Check it less often” to guide the next cadence. If access is
-missing, Codex identifies the gap.
+During active supervision, Codex can wait and call the configured tool
+directly in this turn. For an independent watch, Plus schedules a native
+model turn for each inspection. Both paths use the usual permissions and
+approval checks. Each reassessment uses model time. Say “Check it less
+often” to guide the cadence. If access is missing, Codex identifies the gap.
 
 Both kinds of watch have a finite lease and event allowance. On expiry, the
 model can report that observation ended or explicitly continue it under your
@@ -79,15 +83,26 @@ original request. The final state of the watched task needs its own evidence.
 
 ## Check again later
 
-Ask “Check again in 20 minutes” when you want one update even if nothing
-changes. You can use the conversation in the meantime. If a turn is still
-running when the reminder comes due, the check waits. By default it can wait
-up to two minutes past the requested delay, within the configured lifetime
-limit. The receipt shows that window. Codex can set a longer expiry if needed.
+> Check the export pipeline once in 20 minutes. Is the archive ready?
 
-If the turn stays busy past expiry, the reminder records that outcome. Ask
-“Cancel the endpoint reminder” to cancel that one check. Recurring calendar
-events and cron schedules are outside this preview.
+In Persistent mode, Codex can keep the turn open, wait natively and inspect
+the pipeline once. If you want a separate check and the session allows the
+turn to end, Codex can register one reminder. Expect it to say which it chose.
+Each promised check gets one path. A turn waiting for its own queued reminder
+can prevent the reminder from starting.
+
+The reminder receipt shows when the delivery window ends. The default is
+two minutes after the requested delay, capped by the maximum lifetime from
+registration. For a 20-minute delay and a sufficient cap, that means 22
+minutes from registration. A different expiry can be chosen within the cap.
+Queue admission can happen while this conversation is busy. Plus starts
+its queued check only when the conversation is eligible and idle and the
+check is first in line. The check can expire before then. Use a separately
+verified alert path for time-critical notifications.
+
+Ask “Cancel the endpoint reminder” to stop that check. Verify the receipt
+before changing plans. Recurring calendar events and cron schedules are
+outside this preview.
 
 ## Inspect follow-up health
 
@@ -117,22 +132,34 @@ Preview.10 added these ways to recover context. [Release history](getting-starte
 | --- | --- |
 | “What checks are still pending?” | This conversation's active reminders, unknown follow-up outcomes and failures needing attention, with due time, expiry and receipt freshness. |
 | “Did it accept my request?” | The stored message kind, a short quoted excerpt and its received/accepted/declined handling receipt. Completion needs separate evidence. |
-| “What am I still waiting on?” | Watches, reminder follow-ups and recorded outgoing messages, with stale or missing evidence explained. |
+| “What am I still waiting on?” | Watches, reminder follow-ups and recorded outgoing messages, including relevant missed checks and any gaps in coverage. |
+| “What happened to the archive check?” | Its registration, queue and turn receipts, including settled history even when no current reminder remains. |
 | “Show me the history.” | Bounded pages of settled registrations and retained receipts. Codex reads or identifies additional pages. |
 
 > I’m still watching packaging for a blocker. The CI reminder was received, but
 > its follow-up turn hasn’t finished. Packaging accepted the release-note request. I don’t
 > have a completion receipt. This recap uses the last recorded status for both.
 
-Inspection reads cached receipts for this conversation. Its saved references
-survive context compaction. Polling a source, resending a message or restarting
-an observer is a separate action.
+Inspection reads cached receipts for this conversation. Recheck them after
+compaction, interruption or a mode change. When the current list indicates
+settled reminders, Codex also reads history. Active entries come first in
+both views. Each page reads its counts, entries and receipts together.
+The list can change between pages. Count each reference once and flag
+incomplete pages. Polling a source, sending a message or restarting an
+observer is a separate action.
 
 ### Interpret the receipt
 
+- **Expired before admission** means the event never entered the queue. With no event recorded, the reason for a missing check can be unknown.
+- **Withdrawn** means the exact pending input was removed. With no conflicting evidence, no follow-up turn started. Treat a confirmed cancellation as stopped by request.
+- **Started** means a follow-up turn was observed. Its outcome still matters if the registration later expired or was cancelled. A completed turn alone cannot prove the archive is ready.
 - **Acknowledged** means the reminder reached the conversation. Its follow-up turn may still be running.
-- **Failed or interrupted** stays visible until you cancel the reminder. Cancellation keeps its receipts, including an already consumed turn whose outcome is unknown.
-- **Unknown** means a terminal receipt or reliable delivery evidence is missing. A coordinator exit leaves this unresolved. The model can report an unresolved withdrawal or delivery without retrying the input.
+- **Failed or interrupted** stays visible until you cancel the reminder. Cancellation keeps the receipts. If a turn appears after a confirmed withdrawal, the conflict stays visible even after cancellation.
+- **Unknown** means a receipt is missing or evidence conflicts. A missing queue entry alone cannot tell you whether a turn consumed it. Keep that uncertainty visible and avoid resubmitting the check.
+
+For example, “The archive check expired in the queue. Its pending input
+was withdrawn. No follow-up started, so the archive status is still unknown.”
+The timestamps alone cannot establish why the check missed its window.
 
 Detailed inspection shows up to three event receipts, giving unresolved
 delivery priority, plus bounded renewal details. Since preview.12, cancelling

@@ -259,11 +259,11 @@ class Store:
             self.db.execute('PRAGMA user_version=2')
 
     @contextmanager
-    def transaction(self):
+    def transaction(self, *, immediate=True):
         if self.db.in_transaction:
             yield
             return
-        self.db.execute('BEGIN IMMEDIATE')
+        self.db.execute('BEGIN IMMEDIATE' if immediate else 'BEGIN')
         try:
             yield
         except BaseException:
@@ -304,12 +304,14 @@ class Store:
             # terminal outcomes but cannot resolve an unknown consumed turn.
             handling = """(e.turn_outcome IS NULL OR (j.intent!='cancelled' AND
                 (e.acknowledged=0 OR e.turn_outcome IN ('failed','interrupted'))))"""
-        # Explicit cancellation resolves a terminal source error, not an
-        # uncertain admission/withdrawal or unacknowledged native input.
+        # A normal withdrawal settles a reminder. If a turn or acknowledgement
+        # also arrives, keep the contradictory evidence visible for review.
         attention = f"""(j.intent IN ('active','replacing') OR j.source_state='lost'
             OR (j.source_state='error' AND j.intent!='cancelled')
             OR EXISTS (SELECT 1 FROM events e WHERE e.job_id=j.id AND
                 (e.delivery IN ('pending','dispatching','uncertain') OR e.withdraw_state='unknown'
+                 OR (e.kind='wake' AND e.withdraw_state='withdrawn' AND
+                     (e.turn_id IS NOT NULL OR e.turn_outcome IS NOT NULL OR e.acknowledged=1 OR e.start_state='started'))
                  OR (e.delivery='native_queued' AND {handling} AND e.withdraw_state!='withdrawn'))))"""
         where = 'j.kind=?' + (' AND ' + attention if scope == 'current' else '')
         total = self.db.execute('SELECT COUNT(*) FROM jobs j WHERE ' + where, (kind,)).fetchone()[0]
@@ -579,6 +581,21 @@ class Store:
             else 'SELECT * FROM renewals WHERE parent_id=? ORDER BY rowid',
             () if parent_id is None else (parent_id,))
         return [self._job(row) for row in rows]
+
+    def recent_renewals(self, parent_ids, limit=3):
+        """Return pending and recent receipts for one page, without source specs."""
+        if not parent_ids:
+            return []
+        slots = ','.join('?' for _ in parent_ids)
+        rows = self.db.execute(f"""
+            SELECT parent_id, new_id, state, detail, created, total FROM (
+                SELECT parent_id, new_id, state, detail, created,
+                       COUNT(*) OVER (PARTITION BY parent_id) AS total,
+                       ROW_NUMBER() OVER (PARTITION BY parent_id
+                           ORDER BY state='pending' DESC, COALESCE(created, 0) DESC, new_id) AS position
+                FROM renewals WHERE parent_id IN ({slots})
+            ) WHERE position<=? ORDER BY parent_id, position""", [*parent_ids, limit])
+        return [dict(row) for row in rows]
 
     def renewal(self, new_id: str) -> dict:
         row = self.db.execute('SELECT * FROM renewals WHERE new_id=?', (new_id,)).fetchone()

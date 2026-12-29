@@ -173,6 +173,16 @@ class EnvironmentTests(unittest.TestCase):
         client.call.assert_called_once_with('thread/read', {'threadId': thread['id']}, timeout=5)
         client.__exit__.assert_called_once()
 
+    def test_persistent_astra_is_loaded_selection_only_and_does_not_probe_goals(self):
+        client, thread = self.primary_client(model='gpt-6.3-astra', reasoningEffort='persistent')
+        with (patch.object(context, 'existing_socket', return_value=str(self.root / 'native.sock')),
+              redirect_stdout(io.StringIO()) as output):
+            self.assertEqual(context.main(['--primary']), 0)
+        self.assertEqual(json.loads(output.getvalue()), {
+            'status': 'known', 'source': 'loaded_thread_configuration', 'model': 'gpt-6.3-astra',
+            'model_provider': 'openai', 'reasoning_effort': 'persistent', 'execution_verified': False})
+        client.call.assert_called_once_with('thread/read', {'threadId': thread['id']}, timeout=5)
+
     def test_primary_selection_refuses_stale_child_partial_and_mismatched_metadata(self):
         client, thread = self.primary_client()
         cases = [

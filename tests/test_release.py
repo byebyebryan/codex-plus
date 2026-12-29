@@ -63,6 +63,22 @@ class ReleaseTests(unittest.TestCase):
                 path.write_bytes(archive.extractfile(member).read())
                 path.chmod(member.mode)
         self.assertFalse((target / 'codex_plus/native.py').exists())
+        # Each loop ships independently of the monitoring server's instructions.
+        for skill in ('adaptive-goal-loop', 'luna-goal-loop'):
+            with self.subTest(skill=skill):
+                text = (target / 'skills' / skill / 'SKILL.md').read_text()
+                setup, closeout = (' '.join(part.split()) for part in text.split('## Close the loop'))
+                self.assertIn('$' + skill, setup)
+                for rule in ('resume or fork', 'matching active goal', 'hold handoffs',
+                             'explicit request for separate native tracking', 'traditional Goals',
+                             'completed goal is history', 'Persistent mode with no unfinished goal',
+                             'without creating a goal',
+                             'no goal controls', 'independently authorized primary work'):
+                    self.assertIn(rule, setup)
+                self.assertNotIn('explicitly requests a native goal', setup)
+                self.assertIn('confirm the same goal is active', closeout)
+                self.assertIn('Without a tracked goal', closeout)
+                self.assertIn('Do not call a goal completion tool', closeout)
         response = subprocess.check_output([sys.executable, '-B', str(target / 'scripts/codex-plus-workers'),
                     'classify', '--model', 'gpt-6.2-sol'], cwd=self.root, text=True,
                     env={'HOME': str(self.root / 'absent'), 'PATH': '/unavailable', 'PYTHONPATH': ''})

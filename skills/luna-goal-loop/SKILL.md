@@ -9,10 +9,10 @@ Activate through `$luna-goal-loop` or an explicit request for a loop with Luna.
 A generic "goal loop" without a Luna request uses the ordinary workflow.
 Discussing or editing this skill does not activate its execution workflow.
 
-Keep the current primary responsible for decisions, integration, and acceptance;
-the intended setup is Sol XHigh. Use Luna Max for useful bounded investigation
-and implementation throughout the goal. This skill does not change the primary
-model. Do not start a goal loop implicitly for a trivial task.
+Keep the current primary responsible for decisions, integration, and acceptance.
+Use Luna Max for useful bounded investigation and implementation throughout
+the goal. This skill does not change the primary model. Do not start a goal
+loop implicitly for a trivial task.
 
 ## Establish readiness and the goal
 
@@ -20,6 +20,30 @@ Inspect the requested outcome, repository instructions, worktree, authoritative
 design, invariants, and exit gate. Resolve ordinary technical decisions in the
 primary within the user's scope. Ask the user only for a missing preference,
 product choice, or authorization that materially affects the work.
+
+Before routing or handing off work, check the current session instructions
+and controls, including on resume or fork. Keep the selected primary and
+effort. Do not infer the mode from the model name, defaults or missing tools.
+This workflow needs no monitoring installation.
+
+- Read the native goal when available. Continue a matching active goal under
+  its limits. If another goal is active, a goal is paused, blocked or limited
+  by usage or budget, a read fails or evidence conflicts, preserve the record.
+  Report the issue and hold handoffs. Never replace or resume a goal to bypass it.
+- A completed goal is history. Keep it intact unless a new tracked goal
+  is requested and the native controls allow replacement.
+- Honor an explicit request for separate native tracking in any mode. Outside
+  Persistent mode on a traditional Goals surface, this named loop also requests
+  tracking. Once the objective and checks are clear, create or continue the
+  matching goal before dispatch where permitted. Never invent a token budget.
+- Otherwise, in Persistent mode with no unfinished goal, keep the outcome and
+  acceptance checks explicit in this turn without creating a goal. Use native
+  waits for active supervision. Never schedule a duplicate check. If the
+  session has no goal controls, say what cannot be checked and continue in
+  the turn where permitted. A failed read still holds handoffs.
+- If the mode is unclear or required controls are unavailable, report any
+  unmet tracking or worker requirement. Keep independently authorized primary
+  work moving. Never present a checklist as a native goal.
 
 If facts are missing, a bounded Luna investigation can trace code, reproduce a
 failure, or propose options. Specify the question and evidence needed; an
@@ -53,10 +77,6 @@ rules.
 
 If Luna genuinely cannot be used, report that limitation without claiming a Luna
 assignment or loop ran; do not silently substitute another delegated model.
-When execution is ready and goal tools are available, create the explicitly
-requested goal or continue a matching active goal. Report a conflicting active
-goal instead of replacing it. Do not invent a token budget. If the user has not
-requested a goal, do not create one merely because this skill was discovered.
 
 ## Package each assignment
 
@@ -115,8 +135,14 @@ which evidence is unavailable, and do not claim the requested selection ran when
 it differs or cannot be verified. If completed-turn state or selection metadata
 is unavailable, report that gap explicitly.
 
-Mark the goal complete only when the outcome and exit gate are satisfied with
-no required work remaining. Otherwise follow the goal tool's blocking rules;
-do not mark an active goal paused without a user request. Report the outcome,
-Luna and primary contributions, validation, remaining uncertainty, and repository
-state. Include total usage or cost only when the runtime provides it.
+After an interruption or change of mode, recheck the instructions, native
+goal if available and outstanding work before continuing. For a tracked goal,
+confirm the same goal is active and mark it complete only after the outcome
+and exit gate are verified with no required work remaining. Follow native
+blocking and budget rules. Pause only on explicit user request. Without a
+tracked goal, report the verified result or remaining work directly. Do not
+call a goal completion tool or claim a native status change.
+
+Report the outcome, Luna and primary contributions, validation, remaining
+uncertainty, and repository state. Include total usage or cost only when the
+runtime provides it.

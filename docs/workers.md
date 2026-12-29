@@ -2,10 +2,12 @@
 
 # Worker workflows
 
-You can keep your usual model on a project and choose a different one for a
-particular job. Give Luna a well-defined change to keep token costs down, or
-bring in Astra for a design decision that deserves a second look. The agent
-you’re talking to is the primary. It reviews what comes back.
+The agent you’re talking to is the primary. For everyday work, ask it to
+carry the task through verification. Persistent mode can keep that work in
+one turn. No worker skill, routing study or separate goal is required.
+
+Use a named workflow when you want help from another model or a specific
+policy for deciding who does what. The primary reviews what comes back.
 
 - **Name a worker.** In a Sol-led session, try `$astra-task Review the CSV importer for compatibility with the old format.` Astra returns its findings to Sol. Sol decides what needs fixing before the migration can proceed.
 - **Let Codex choose.** Try `$adaptive-task Update the CSV examples and check that the importer can read them.` Your primary decides whether to delegate and verifies that the revised examples import.
@@ -18,11 +20,31 @@ you’re talking to is the primary. It reviews what comes back.
 | Use Luna as the only delegated model | `$luna-task` | `$luna-goal-loop` |
 | Choose a particular XHigh worker | `$sol-task`, `$astra-task` or `$terra-task` (current Terra) | Name the assignment and worker in your adaptive goal request. |
 
-Use a task for a single result, such as a compatibility review. Use a goal
-loop when you want the primary to carry the work through fixes and final
-checks. Name the skill to start it. “Use Luna for a goal loop” also works.
+Use a task for a single result, such as a compatibility review. Use a named
+loop to apply its delegation and review rules throughout a larger project.
+Name the skill to start it. “Use Luna for a goal loop” also works.
 Discussing a skill or asking for a generic goal loop leaves ordinary Codex in
-charge. An explicitly requested goal can use native goal tracking.
+charge.
+
+### Persistent mode and native goals
+
+**Source preview.** The two named loops check the current session, including
+after a resume or fork. They work without the monitoring component. Choosing
+GPT-6.3 Astra as primary leaves the selected `astra-xhigh` worker and its
+effort alone. Changing a worker version is a separate configuration choice.
+
+| Situation | What the named loop does |
+| --- | --- |
+| Matching active native goal | Continue under its existing limits. Check the integrated result before marking that goal complete. |
+| Persistent mode with no unfinished goal | Keep the outcome and exit checks in the turn. Report what passed and what remains. Leave completed records intact. |
+| You explicitly request separate tracking, or the session uses traditional Goals | Create or continue the matching native goal before delegation where supported and permitted. |
+| A different active goal, a hold, or conflicting evidence | Preserve the record, explain the issue and hold handoffs. |
+| Missing controls | Identify any unmet requirement. In confirmed Persistent mode the loop can proceed in the turn where permitted. |
+
+An explicit tracking request takes precedence over the default for the mode.
+If tracking is unavailable, a written checklist is still just a checklist.
+After an interruption, recheck the goal and outstanding assignments before
+resuming. The primary reports any gaps in what it could verify.
 
 ## Working in parallel
 

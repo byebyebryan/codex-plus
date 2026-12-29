@@ -22,7 +22,7 @@ than making it the normal usage pattern.
 
 | Area | Useful evidence |
 | --- | --- |
-| Setup and discovery | Selected the intended source/session, clarified real ambiguity, excluded subagents, and returned without foreground waiting. |
+| Setup and discovery | Chose the intended source or independent peer. Used a native wait for active supervision or a separate registration for background work, with one path per promised check. |
 | Useful follow-up | Relevant changes reached the conversation; no missed transition was concealed by a success summary. |
 | Quiet operation | Unchanged data and irrelevant churn did not create needless model turns or repeated chat updates. |
 | Permissions/authentication | Used the existing grant/connection; unavailable or expired access was explained without a bypass. |
@@ -30,7 +30,7 @@ than making it the normal usage pattern.
 | Control | Explicit stop prevented renewal/replacement and left observed work intact; Esc behaved as foreground interruption. |
 | Conversation | Follow-ups respected foreground work, human input and drafts; a peer's text did not create new task authority. |
 | Delivery/receipts | Queued, handled, accepted/declined and external success were reported separately; uncertainty was not blindly replayed. |
-| Returning to work (preview.10+) | A recap reread this conversation's stored receipts, kept pending/failed follow-ups visible and explained stale or missing outcomes without resending or restarting. |
+| Returning to work | A recap reread current receipts and relevant history, identified missed checks even with no pending reminders and explained gaps without resending or restarting. |
 | Cost | Cadence matched the task; MCP checks had visible model use, while quiet command reads avoided inference per poll. |
 | Reporting | A readable result and reachable immutable link were useful from the viewing desktop; publication and HTTP delivery were distinguished. |
 
