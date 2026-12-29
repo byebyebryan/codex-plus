@@ -65,7 +65,9 @@ The monitoring archive requires Linux, Python 3.11 or newer and RTK. Your
 agent configures its 17 MCP tools through the manager that owns your settings.
 The release qualification baseline is Codex 0.162.1. Later trials covered
 specific paths on 0.163.0 and restart, callback and ephemeral-peer behavior on
-0.167.2. [Installation and qualification](runtime-distribution.md).
+0.167.2. [Checks on 0.180.0](native-qualification-results.md#persistent-mode-and-command-completion)
+covered Persistent mode and short commands finishing during a stop request.
+[Installation and qualification](runtime-distribution.md).
 
 ## Set up reporting
 

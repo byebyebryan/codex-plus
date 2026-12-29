@@ -24,9 +24,16 @@ unchanged. Reporting remained on preview.33. All three installed manifests
 verified, and the scoped chezmoi status and diff were empty.
 
 Fresh MCP processes returned 17 monitoring tools and four reporting tools.
-The running Codex owners and report server retained their identities. The
-previous runtime and worker files are available for rollback. This check
-did not measure versions in existing conversations or change Snap or Carbon.
+The running Codex owners and report server retained their identities. An
+existing connection can still report preview.37 until it reconnects. The
+[doctor](runtime-distribution.md#read-only-diagnosis) compares reported and
+selected versions without inspecting the code in memory.
+
+A separate test home used the managed pins to switch from preview.38 back
+to preview.37 monitoring and preview.30 workers, then forward to preview.38.
+The selector, file contents and permissions matched at each step. Starship
+retained the earlier runtime and worker files for recovery. This deployment
+left Snap and Carbon untouched.
 
 ## Preview.30 worker workflow fixes
 

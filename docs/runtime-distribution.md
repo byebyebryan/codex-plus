@@ -115,10 +115,9 @@ The result reports optional/missing or legacy installations, local manifest
 integrity, aligned/mixed component versions, enabled MCP configuration and native
 client/owner versions. It never starts or restarts a daemon, MCP process, watch or
 report server. Selected files and enabled config do not establish already loaded
-process versions. The recorded native release qualification baseline is
-Codex 0.162.1. This release also has bounded owned 0.163.0
-trials; daily use and fixture CI do not silently extend that evidence to blanket
-compatibility or long unattended operation.
+process versions. The native qualification baseline remains Codex 0.162.1.
+The [native checks](native-qualification-results.md) cover specific workflows
+on newer clients. They leave long unattended operation unverified.
 
 Preview.10 adds the following metadata check; preview.9 retains its earlier
 selected-file diagnosis.
