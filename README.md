@@ -124,7 +124,7 @@ declared compatibility baseline remains unchanged.
 | Later checks | One-shot reassessment and model-selected continuation, with status and cancellation. |
 | Returning to work | “What am I still waiting on?” combines this conversation's stored watches, reminder outcomes and outgoing receipts, with stale or missing evidence explained. |
 | Peer coordination | Contextual independent-session discovery, attributed information/requests and handling receipts within one daemon. |
-| Browser reports | Immutable static HTML, project catalog, four report MCP tools, a report skill and independent HTTP hosting. |
+| Browser reports | Immutable static HTML, a [searchable library by project](docs/html-report-usage.md#find-and-share-earlier-reports), four report MCP tools, a report skill and independent HTTP hosting. |
 | Workers | Four native roles and seven worker workflows; explicit named tasks, selective Luna and primary-specific delegation. |
 
 Command polling can stay quiet without a model turn per read. Configured MCP

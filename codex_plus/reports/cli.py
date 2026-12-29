@@ -22,6 +22,8 @@ def readable(value):
             output.append("Report stored; server startup failed: " + value["server"]["detail"])
         if value["catalog"]["state"] == "stale":
             output.append("Report stored; catalog update failed: " + value["catalog"]["detail"])
+        if value.get("catalog_url"):
+            output.append("Report library: " + value["catalog_url"])
         if value.get("project_url"):
             output.append("Project reports: " + value["project_url"])
         retention = value.get("retention")
@@ -50,6 +52,12 @@ def readable(value):
         return "\n".join(output)
     if "reports" in value:
         lines = []
+        if value.get("catalog_url"):
+            lines.append("Report library: " + value["catalog_url"])
+        if value.get("project_url"):
+            lines.append("Project reports: " + value["project_url"])
+        if not value["reports"]:
+            lines.append("No published reports.")
         for row in value["reports"]:
             lines.extend((row["title"], row.get("url") or row["report_id"]))
             retention = row.get("retention")
@@ -59,7 +67,7 @@ def readable(value):
                              "Capacity limits may evict this report sooner.")
             elif row.get("expires_at"):
                 lines.append(f'Eligible for cleanup from {row["expires_at"]}')
-        return "\n".join(lines) or "No published reports."
+        return "\n".join(lines)
     return json.dumps(value, indent=2, ensure_ascii=False)
 
 

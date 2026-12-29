@@ -67,30 +67,32 @@ They are independently owned; adopting the report publisher is not permission to
 stop them or migrate their running content. Static report exports use the shared
 endpoint when created through this capability.
 
-Recommend a small optional index at the report service's root, `/reports/`:
+The optional [library](html-report-usage.md#find-and-share-earlier-reports)
+has one host-local entry point, normally `/reports/`. A person following a
+report link often wants either the latest work across projects or another
+report from that same project. Both routes use the same static index.
 
-- Descriptive title, optional project label, publication date and report link.
-- Project sections with counts, newest first within each. Sections with recent
-  publications lead; a project selector and text search combine.
-- Shareable fragment views restore project/search state through browser
-  navigation. Unlabeled reports have a distinct Uncategorized view.
-- Generated from committed report metadata on publish/delete, using a host-local
-  lock and atomic index replacement so concurrent publishers do not lose entries.
-- A host setting controls whether the catalog is shown. Direct report links
-  remain usable when it is disabled; a minimal non-listing landing page prevents
-  a fallback to raw filesystem directory listings.
+- Emit one ordinary relative link per published report, grouped by the exact
+  project label. Include the title, publication time and any explicit temporary
+  deadline. Keep a named project distinct from the unlabeled group.
+- Embed the stylesheet and script in the index. Without scripting, the
+  directory jumps to project sections. With scripting, the browser orders
+  the same links by publication rank and groups each page by UTC day.
+  Project, search and page selections fit in shareable URL fragments.
+- Supply the library and project URLs at authoring time. The report author
+  controls placement and escaping. Injecting links during publication would
+  change the bytes behind an immutable snapshot.
+- Generate the index from committed metadata under the publisher lock.
+  Replace it atomically on publication or removal. A failure retains the
+  previous complete index and the report receipt identifies stale state.
+  An explicit rebuild restores the current index.
 
-The index exposes only the intended catalog fields. Original paths, conversation
-IDs and private registry details stay outside the served tree. It is a static
-read-only library, without browser-side deletion or an API backend. If generation
-fails, preserve the previous complete index, disclose stale catalog state and
-retain the independently valid report publication. Doctor should identify that
-state and an explicit rebuild can repair it.
-
-On a dedicated report port, an optional landing page at `/` can link to
-`/reports/`. When sharing an existing HTTPS endpoint, leave its unrelated root
-route alone. The first index covers its own host; aggregating other hosts is a
-separate feature.
+Original paths, conversation IDs and private registry details stay outside
+the served tree. Browsing requires no API, deletion controls or remote assets.
+The built-in server redirects a dedicated port's root to the library and
+offers a way back from a missing report. External hosts own their routes.
+When listing is disabled, a minimal landing page and direct report links
+remain available without advertising the library.
 
 ## Components and ownership
 

@@ -25,7 +25,7 @@ class CatalogPage(HTMLParser):
     def __init__(self, html):
         super().__init__()
         self.groups = {}; self.options = {}; self.group = None; self.row = None
-        self.option = None; self.scripts = 0; self.tags = []
+        self.option = None; self.scripts = 0; self.tags = []; self.select = None
         self.feed(html)
 
     def handle_starttag(self, tag, attrs):
@@ -34,10 +34,11 @@ class CatalogPage(HTMLParser):
         if tag == 'section' and 'data-project' in attrs:
             self.group = {'rows': [], 'view': None}
             self.groups[attrs['data-project']] = self.group
-        elif tag == 'option':
+        elif tag == 'select': self.select = attrs.get('id')
+        elif tag == 'option' and self.select == 'project':
             self.option = attrs['value']; self.options[self.option] = ''
         elif tag == 'li' and self.group is not None:
-            self.row = {'href': None, 'search': attrs.get('data-search')}
+            self.row = {'href': None, 'rank': int(attrs['data-rank'])}
             self.group['rows'].append(self.row)
         elif tag == 'a' and self.group is not None:
             if self.row is not None: self.row['href'] = attrs['href']
@@ -49,6 +50,7 @@ class CatalogPage(HTMLParser):
         if tag == 'section': self.group = None
         if tag == 'li': self.row = None
         if tag == 'option': self.option = None
+        if tag == 'select': self.select = None
 
     def handle_data(self, value):
         if self.option is not None: self.options[self.option] += value
@@ -142,6 +144,41 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(self.store.list(project=project)['reports'][0]['project_url'], report['project_url'])
         self.assertNotIn(str(self.bundle), html)
 
+    def test_directory_and_fallback_share_all_entries_in_publisher_order(self):
+        records = [
+            {"project": project, "entrypoint": "pages/report #1.html", "report_id": str(i) * 64,
+             "title": "Draft & revision " + str(i), "created_at": f"2030-01-01T00:00:00.00000{tick}+00:00"}
+            for i, (project, tick) in enumerate([("zeta", 2), ("Alpha", 3), ("zeta", 3), (None, 1)])
+        ]
+        page = catalog.render(records).decode()
+        parsed = CatalogPage(page)
+        self.assertEqual(list(parsed.options), ["", "p:Alpha", "p:zeta", "u:"])
+        self.assertEqual([r["rank"] for r in parsed.groups["p:zeta"]["rows"]], [0, 2])
+        self.assertEqual(parsed.groups["p:Alpha"]["rows"][0]["rank"], 1)
+        self.assertEqual(parsed.groups["u:"]["rows"][0]["rank"], 3)
+        self.assertIn('data-key="p:zeta" href="#group-0"', page)
+        self.assertIn('id="group-0"', page)
+        self.assertIn("Draft &amp; revision 1", page)
+        for record in records:
+            self.assertEqual(page.count(record["report_id"] + "/pages/report%20%231.html"), 1)
+        self.assertEqual(catalog.render(list(reversed(records))).decode(), page)
+        self.assertNotIn("fetch(", page)
+        self.assertNotIn("innerHTML", page)
+        self.assertNotIn("eligible for removal", page)
+
+    def test_cache_message_and_verified_index_use_the_actual_policy(self):
+        cache = Store(config.Config(self.root / "cache", self.options.base_url,
+                                    cache_rotation_enabled=True, max_report_age_days=14))
+        report = cache.publish(self.bundle, "Example", project="demo")
+        index = (cache.root / "public/index.html").read_text()
+        self.assertIn("eligible for removal after 14 days", index)
+        self.assertEqual(cache.doctor()["catalog"], "current")
+        self.assertEqual((Path(report["snapshot_path"]) / "index.html").read_bytes(),
+                         (self.bundle / "index.html").read_bytes())
+        disabled = catalog.render([report], False, max_age_days=14).decode()
+        for private in ("14 days", "demo", "Example", "<script", 'id="projects"'):
+            self.assertNotIn(private, disabled)
+
     def test_project_views_are_stable_across_snapshots_and_disabled_when_unconfigured(self):
         first = self.publish(project='demo')
         (self.bundle / 'index.html').write_text('<h1>Later result</h1>')
@@ -155,7 +192,9 @@ class ReportTests(unittest.TestCase):
         self.assertIsNone(report['catalog_url']); self.assertIsNone(report['project_url'])
 
     def test_empty_and_disabled_catalogs_reveal_no_project_inventory(self):
-        empty = CatalogPage(catalog.render([]).decode())
+        page = catalog.render([]).decode()
+        self.assertIn("This library has no reports yet.", page)
+        empty = CatalogPage(page)
         self.assertEqual(empty.options, {'': 'All projects (0)'})
         self.assertEqual(empty.groups, {})
         report = self.publish(project='private-label')

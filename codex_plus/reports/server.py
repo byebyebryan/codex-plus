@@ -22,7 +22,7 @@ from urllib.request import build_opener, ProxyHandler
 import uuid
 
 from ..context import report_session
-from . import VERSION
+from . import VERSION, catalog
 from .config import absolute_path, config_path, load
 from .store import Store, canonical, no_links, owned_directory, process_birth
 
@@ -34,7 +34,10 @@ def settings(config):
     if not config.base_url or urlsplit(config.base_url).scheme != "http":
         raise ValueError("the built-in server needs a configured HTTP base_url; HTTPS can use an external server")
     url = urlsplit(config.base_url)
-    return config.server_bind or url.hostname, url.port or 80, unquote(url.path).rstrip('/') + '/'
+    prefix = unquote(url.path).rstrip('/') + '/'
+    if prefix.startswith('//'):
+        raise ValueError("the built-in server needs a single leading slash in the URL prefix")
+    return config.server_bind or url.hostname, url.port or 80, prefix
 
 
 def fingerprint(config):
@@ -62,6 +65,7 @@ def health(config):
 
 def make_server(config, *, port=None, instance=None):
     bind, configured_port, prefix = settings(config)
+    home = quote(prefix, safe='/')
     root = config.data_root / 'public'
     store = Store(config)
     cache_view_tracking = bool(getattr(config, 'cache_rotation_enabled', False))
@@ -94,6 +98,23 @@ def make_server(config, *, port=None, instance=None):
         def send_response(self, code, message=None):
             self._report_response_status = code
             super().send_response(code, message)
+
+        def send_error(self, code, message=None, explain=None):
+            # Keep invalid paths, other routes and non-listing hosts generic.
+            # A missing snapshot carries no trusted title, project or removal cause.
+            if (code != 404 or not config.catalog_enabled or self.command not in ('GET', 'HEAD')
+                    or self._entrypoint_route() is None):
+                return super().send_error(code, message, explain)
+            detail = ("It may have left the cache, or the link may be incomplete."
+                      if cache_view_tracking else "Check the link or look for another version.")
+            body = catalog.message("Report unavailable", "This report or file is missing. " + detail, home)
+            self.send_response(404)
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            if self.command != 'HEAD':
+                self.wfile.write(body)
 
         def _entrypoint_route(self):
             try:
@@ -173,9 +194,12 @@ def make_server(config, *, port=None, instance=None):
                 path = unquote(urlsplit(self.path).path, errors='strict')
             except (ValueError, UnicodeError):
                 self.send_error(404, 'Report not found'); return None
-            if path == prefix.rstrip('/') and prefix != '/':
-                self.send_response(301); self.send_header('Location', quote(prefix, safe='/'))
-                self.send_header('Content-Length', '0'); self.end_headers(); return None
+            if prefix != '/' and (path == prefix.rstrip('/') or (path == '/' and config.catalog_enabled)):
+                self.send_response(302 if path == '/' else 301)
+                self.send_header('Location', home)
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return None
             if path == prefix + '_server-health':
                 value = {'schema': 1, 'component': SESSION, 'version': VERSION,
                          'instance': token, 'fingerprint': fingerprint(config)}
@@ -187,6 +211,17 @@ def make_server(config, *, port=None, instance=None):
                 self.end_headers(); return io.BytesIO(data)
             try:
                 self.translate_path(self.path)
+                if path in (prefix, prefix + "index.html"):
+                    # Earlier, still-connected publishers can replace the index.
+                    # Adapt only that page, never snapshot files or private records.
+                    page = store.previous_catalog_view()
+                    if page is not None:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/html; charset=utf-8")
+                        self.send_header("Content-Length", str(len(page)))
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                        return io.BytesIO(page)
                 return super().send_head()
             except (ValueError, OSError, UnicodeError):
                 self.send_error(404, 'Report not found'); return None

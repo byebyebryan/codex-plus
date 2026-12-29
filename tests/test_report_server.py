@@ -1,6 +1,6 @@
 """Actual HTTP and isolated tmux lifecycle acceptance checks."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 from dataclasses import replace
 from http.client import HTTPConnection
 from http.server import HTTPServer
@@ -22,8 +22,17 @@ from urllib.error import HTTPError
 from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler, Request
 
 from codex_plus.reports.config import Config, load
-from codex_plus.reports import cli, hosting, mcp, server
+from codex_plus.reports import catalog, cli, hosting, mcp, server
 from codex_plus.reports.store import Store
+
+
+def local_dns():
+    resolve = socket.getaddrinfo
+
+    def lookup(host, *args, **kwargs):
+        return resolve("127.0.0.1" if host == "fixture.invalid" else host, *args, **kwargs)
+
+    return patch("socket.getaddrinfo", side_effect=lookup)
 
 
 class ServerTests(unittest.TestCase):
@@ -208,11 +217,81 @@ class ServerTests(unittest.TestCase):
         failure.exception.close()
         self.assertEqual(source.read_bytes(), original)
 
+    def test_library_root_and_missing_report_keep_the_configured_prefix(self):
+        config = replace(self.options, base_url=f"http://fixture.invalid:{self.port}/team%20space/reports/",
+                         cache_rotation_enabled=True)
+        self.web(config, serialized=True)
+        home = "/team%20space/reports/"
+        missing = home + "b" * 64 + "/files/result.html?private=value"
+        with patch.object(Store, "record_view", autospec=True) as view:
+            for method in ("GET", "HEAD"):
+                with closing(HTTPConnection("127.0.0.1", self.port, timeout=3)) as client:
+                    for path, code in [("/?redirect=ignored", 302), (home.rstrip("/"), 301)]:
+                        client.request(method, path)
+                        response = client.getresponse()
+                        self.assertEqual(response.status, code)
+                        self.assertEqual(response.getheader("Location"), home)
+                        self.assertEqual(response.read(), b"")
+                    client.request(method, missing)
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 404)
+                    self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                    self.assertIsNone(response.getheader("Location"))
+                    body = response.read()
+                    if method == "GET":
+                        self.assertIn(f'href="{home}"'.encode(), body)
+                        self.assertIn(b"left the cache", body)
+                        self.assertNotIn(b"private", body)
+                        self.assertNotIn(b"b" * 64, body)
+                        size = len(body)
+                    else:
+                        self.assertEqual(body, b"")
+                    self.assertEqual(int(response.getheader("Content-Length")), size)
+            view.assert_not_called()
+
+    def test_disabled_listing_neither_redirects_nor_advertises_a_return_link(self):
+        config = replace(self.options, catalog_enabled=False)
+        source = self.root / "private.html"
+        source.write_text("<p>Direct link</p>")
+        receipt = Store(config).publish(source, "Invisible title", project="invisible")
+        host = self.web(config)
+        for path in ("/", "/reports/" + "a" * 64 + "/"):
+            with self.assertRaises(HTTPError) as error:
+                self.opener.open(host + path, timeout=3)
+            with error.exception as response:
+                self.assertEqual(response.code, 404)
+                self.assertNotIn(b"href=", response.read())
+        with self.opener.open(host + "/reports/", timeout=3) as response:
+            data = response.read()
+            self.assertNotIn(b"Invisible", data)
+            self.assertNotIn(b"href=", data.replace(b'href="data:,"', b""))
+        with self.opener.open(host + "/reports/" + receipt["report_id"] + "/private.html", timeout=3) as response:
+            self.assertEqual(response.read(), source.read_bytes())
+
+    def test_root_mounted_library_does_not_redirect_to_itself(self):
+        config = replace(self.options, base_url=f"http://fixture.invalid:{self.port}/")
+        self.web(config)
+        with closing(HTTPConnection("127.0.0.1", self.port, timeout=3)) as client:
+            client.request("GET", "/")
+            response = client.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertIn(b"Report library", response.read())
+            client.request("GET", "/" + "f" * 64 + "/")
+            response = client.getresponse()
+            self.assertEqual(response.status, 404)
+            body = response.read()
+            self.assertIn(b'<a href="/">', body)
+            self.assertNotIn(b"cache", body)
+
+    def test_ambiguous_network_path_is_never_a_redirect_destination(self):
+        with self.assertRaisesRegex(ValueError, "single leading slash"):
+            server.settings(replace(self.options, base_url="http://fixture.invalid/%2Fother.invalid/path/"))
+
     def test_http_refuses_private_paths_traversal_listing_and_symlinks(self):
         report = self.publish(); url = self.web()
         private = self.root / 'private.txt'; private.write_text('private sentinel')
         (Path(report['snapshot_path']) / 'link.txt').symlink_to(private)
-        for path in ['/', '/metadata/store.json', '/reports/../metadata/store.json', '/reports/%2e%2e/private.txt',
+        for path in ['/metadata/store.json', '/reports/../metadata/store.json', '/reports/%2e%2e/private.txt',
                      f'/reports/{report["report_id"]}/assets/', f'/reports/{report["report_id"]}/link.txt',
                      '/reports/%FF', '/reports/.write-partial']:
             with self.assertRaises(HTTPError) as failure:
@@ -238,12 +317,70 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(failure.exception.code, 404)
         failure.exception.close()
 
+    def test_catalog_verification_handles_more_than_one_record_limit(self):
+        report = self.publish()
+        original = self.store.record(report["report_id"])
+        # Many distinct projects with escaped characters produce a valid index
+        # larger than the limit for a single snapshot's private metadata.
+        records = [dict(original, report_id=f"{i:064x}",
+                        snapshot=dict(original["snapshot"], project=str(i) + "&" * 120, title="&" * 256))
+                   for i in range(400)]
+        with patch.object(Store, "records", return_value=records):
+            self.web()
+            self.assertEqual(self.store.doctor()["catalog"], "current")
+        index = self.store.root / "public/index.html"
+        self.assertGreater(index.stat().st_size, 2 * 1024 * 1024)
+        with local_dns():
+            result = hosting.inspect_hosting(self.options)
+        self.assertEqual(result["state"], "verified")
+        self.assertEqual(result["bytes"], index.stat().st_size)
+
+    def test_older_publication_keeps_the_navigation_without_a_store_write(self):
+        receipt = self.publish()
+        host = self.web()
+        index = self.store.root / "public/index.html"
+        current = index.read_bytes()
+        # Earlier publishers emit a public group per project. The in-memory
+        # upgrade must never rediscover hidden entries in private metadata.
+        previous = (catalog.PREVIOUS_HEAD + b'<select id="project"><option value="">All projects (1)</option></select>'
+                    b'<p id="empty" hidden>No reports match these filters.</p>'
+                    b'<section class="project-group" data-project="u:"><ul><li>'
+                    + f'<a href="{receipt["report_id"]}/">Static report</a>'.encode()
+                    + f'<time datetime="{receipt["created_at"]}">Published</time>'.encode()
+                    + b"</li></ul></section></main><script>\nconst search = document.querySelector('#search');"
+                    b"</script></body></html>")
+        index.write_bytes(previous)
+        self.assertEqual(self.store.doctor()["catalog"], "stale")
+        with patch.object(Store, 'records', side_effect=AssertionError("read private inventory")), \
+                patch.object(Store, 'rebuild', side_effect=AssertionError("rewrote catalog")), \
+                local_dns():
+            for suffix in ("/reports/", "/reports/index.html"):
+                with self.opener.open(host + suffix, timeout=3) as response:
+                    self.assertEqual(response.read(), current)
+                with self.opener.open(Request(host + suffix, method="HEAD"), timeout=3) as response:
+                    self.assertEqual(int(response.getheader("Content-Length")), len(current))
+                    self.assertEqual(response.read(), b"")
+            result = hosting.inspect_hosting(self.options)
+            self.assertEqual(result["state"], "verified")
+            self.assertEqual(result["catalog_source"], "previous_layout")
+        self.assertEqual(index.read_bytes(), previous)
+        self.assertIsNone(catalog.previous_view(current))
+        self.assertIsNone(catalog.previous_view(previous.replace(b"</li>", b"")))
+        self.assertIsNone(catalog.previous_view(previous.replace(b"(1)", b"(2)")))
+        self.assertIsNone(catalog.previous_view(previous.replace(b"<li>", b"<li><!-- skip -->")))
+        self.assertIsNone(catalog.previous_view(previous.replace(receipt["report_id"].encode(),
+                                                                  b"https://example.invalid")))
+        self.assertIsNone(catalog.previous_view(previous.replace(
+            (receipt["report_id"] + "/").encode(), (receipt["report_id"] + "/../other").encode())))
+        self.assertIsNone(Store(replace(self.options, catalog_enabled=False)).previous_catalog_view())
+        with self.store.locked():
+            self.store.rebuild()
+        self.assertEqual(index.read_bytes(), current)
+        self.assertEqual(self.store.doctor()["catalog"], "current")
+
     def test_hosting_check_is_generic_http_without_tailscale_or_tmux(self):
         self.publish(); self.web()
-        resolve = socket.getaddrinfo
-        def lookup(host, *args, **kwargs):
-            return resolve('127.0.0.1' if host == 'fixture.invalid' else host, *args, **kwargs)
-        with patch('socket.getaddrinfo', side_effect=lookup), patch('subprocess.run', side_effect=AssertionError('no external command')):
+        with local_dns(), patch('subprocess.run', side_effect=AssertionError('no external command')):
             self.assertEqual(hosting.inspect_hosting(self.options)['state'], 'verified')
         self.assertEqual(server.health(self.options)['fingerprint'], server.fingerprint(self.options))
 
@@ -268,10 +405,7 @@ class ServerTests(unittest.TestCase):
         def call(name, arguments):
             return adapter.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
                 'params': {'name': name, 'arguments': arguments}})['result']
-        resolve = socket.getaddrinfo
-        def lookup(host, *args, **kwargs):
-            return resolve('127.0.0.1' if host == 'fixture.invalid' else host, *args, **kwargs)
-        with patch('codex_plus.reports.server.Controller', return_value=controller), patch('socket.getaddrinfo', side_effect=lookup):
+        with patch('codex_plus.reports.server.Controller', return_value=controller), local_dns():
             self.assertEqual(call('report_list', {})['structuredContent']['reports'], [])
             self.assertFalse(self.options.data_root.exists())
             output = io.StringIO()

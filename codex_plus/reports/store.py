@@ -23,6 +23,10 @@ CHUNK = 128 * 1024
 MAX_RECORD = 2 * 1024 * 1024
 MAX_VIEW_RECORD = 512
 MAX_IDENTITIES = 10000
+# The index can exceed a single record. Allow a 64 KiB shell and up to 64 KiB
+# per snapshot for an encoded 4096-character path and escaped labels. Stream
+# the digest at this bound, never an in-memory read of untrusted index bytes.
+MAX_CATALOG = (MAX_IDENTITIES + 1) * 64 * 1024
 MAX_EXPIRY_BATCH = 200
 OWNER = {"schema": 1, "component": "codex-plus-report"}
 CACHE_OWNER = {**OWNER, "schema": 2}
@@ -365,9 +369,32 @@ class Store:
         if observed != expected:
             raise ValueError("published snapshot integrity differs; it was not overwritten")
 
+    def _catalog_bytes(self, records):
+        published = [self.flatten(r) for r in records if r["state"] == "published"]
+        days = self.config.max_report_age_days if self.config.cache_rotation_enabled else None
+        return catalog.render(published, self.config.catalog_enabled, max_age_days=days)
+
+    def previous_catalog_view(self):
+        """Recognize an earlier publisher's index without taking a write lock."""
+        if not self.config.catalog_enabled:
+            return None
+        path = self.root / "public/index.html"
+        no_links(path)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_RECORD:
+                return None
+            if not stream.peek(len(catalog.PREVIOUS_HEAD)).startswith(catalog.PREVIOUS_HEAD):
+                return None
+            data = stream.read(MAX_RECORD + 1)
+        if len(data) != info.st_size:
+            return None
+        days = self.config.max_report_age_days if self.config.cache_rotation_enabled else None
+        return catalog.previous_view(data, max_age_days=days)
+
     def rebuild(self):
-        records = [self.flatten(r) for r in self.records() if r["state"] == "published"]
-        atomic_bytes(self.root / "public/index.html", catalog.render(records, self.config.catalog_enabled))
+        atomic_bytes(self.root / "public/index.html", self._catalog_bytes(self.records()))
         atomic_bytes(self.root / "catalog.json", canonical({"schema": 1, "updated_at": timestamp(), "enabled": self.config.catalog_enabled}))
         return {"state": "updated" if self.config.catalog_enabled else "disabled"}
 
@@ -386,6 +413,10 @@ class Store:
             item["expires_at"] = snap["expires_at"]
         return item
 
+    def _navigation(self, project):
+        home = self.config.base_url if self.config.catalog_enabled else None
+        return {"catalog_url": home, "project_url": home + catalog.project_fragment(project) if home else None}
+
     def receipt(self, record, publication=None, catalog_state=None):
         result = self.flatten(record)
         result.update(schema=1, publication=publication or record["state"], origin=record["origin"],
@@ -396,10 +427,7 @@ class Store:
                                                if self.config.base_url else None),
                       catalog=catalog_state or {"state": "unchecked"},
                       delivery={"state": "unchecked"})
-        catalog_url = self.config.base_url if self.config.catalog_enabled else None
-        result.update(catalog_url=catalog_url,
-                      project_url=catalog_url + catalog.project_fragment(record["snapshot"]["project"])
-                      if catalog_url else None)
+        result.update(self._navigation(record["snapshot"]["project"]))
         if self.config.cache_rotation_enabled and read_json(self.marker) == CACHE_OWNER:
             result["retention"] = {"eligible_at": rotation.eligible_at(record, self.config.max_report_age_days)}
         return result
@@ -914,6 +942,7 @@ class Store:
     def list(self, *, limit=50, cursor=None, project=None):
         if type(limit) is not int or not 1 <= limit <= 200:
             raise ValueError("list limit must be between 1 and 200")
+        project = text(project, 128, optional=True)
         with self.locked(read_only=True) as exists:
             return self._list(self.records() if exists else [], limit, cursor, project)
 
@@ -936,8 +965,13 @@ class Store:
             if "retention" in receipt:
                 row["retention"] = receipt["retention"]
             rows.append(row)
+        # An unfiltered list spans all projects. Individual unlabeled reports
+        # still get their own distinct Uncategorized view in their receipts.
+        links = self._navigation(project)
+        if project is None:
+            links["project_url"] = None
         return {"reports": rows, "next_cursor": rows[-1]["report_id"] if rows and offset + limit < len(records) else None,
-                "total": len(records)}
+                "total": len(records), **links}
 
     def delete(self, report_id):
         identity(report_id)
@@ -1051,10 +1085,13 @@ class Store:
             if path.name != "index.html" and not path.name.startswith(".write-") and path.name not in known:
                 gaps.append({"unknown_public_member": path.name})
         stages = [p.name for p in (self.root / "staging").iterdir()] if (self.root / "staging").exists() else []
-        expected_index = catalog.render([self.flatten(r) for r in records if r["state"] == "published"], self.config.catalog_enabled)
+        expected_index = self._catalog_bytes(records)
         index = self.root / "public/index.html"
         no_links(index)
-        actual_index = index.read_bytes() if index.exists() and index.stat().st_size <= MAX_RECORD else None
+        try:
+            current = read_file(index, len(expected_index))["sha256"] == hashlib.sha256(expected_index).hexdigest()
+        except (FileNotFoundError, ValueError):
+            current = False
         try:
             reservations = self.reservations()
             status, _ = self.capacity_status(records, reservations)
@@ -1076,7 +1113,7 @@ class Store:
                 "published": sum(r["state"] == "published" for r in records), "gaps": gaps,
                 "staging": stages, "trash": [p.name for p in (self.root / "trash").iterdir()] if (self.root / "trash").exists() else [],
                 "capacity": status, "expiry": expiry,
-                "catalog": "current" if actual_index == expected_index else "stale"}
+                "catalog": "current" if current else "stale"}
 
     @staticmethod
     def _repair_unreserved_stage(stage):

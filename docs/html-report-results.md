@@ -1,5 +1,29 @@
 # HTML report implementation evidence
 
+## Library navigation
+
+The preview.39 source renders one self-contained index. The browser fixture
+exercises 45 snapshots with sub-millisecond publication differences, nested
+paths, temporary deadlines, Unicode, long labels and an unlabeled report.
+Chromium and Firefox reached every URL once in publication order, restored
+a filtered page after following a report and returning, and reached all
+snapshots with JavaScript disabled. Narrow views used the project picker.
+The check uses local fixtures and an installed Playwright package.
+
+```sh
+python3 -B -m unittest discover -s tests -p 'test_report*.py'
+node tests/report_catalog_browser.cjs chromium firefox
+```
+
+The built-in server tests cover prefixed and root-mounted libraries,
+GET and HEAD, missing files, listing disabled, cache tracking and index
+verification above 2 MiB. In an isolated store a preview.33 publisher
+replaced the static index while the candidate server was running. The
+server displayed the same entries and links as a fresh render. The older
+index stayed on disk until an explicit rebuild. A new publication then
+updated the file normally. External static hosts continue to use the file
+as written. These checks do not establish a managed host's installed version.
+
 ## Managed MCP default: 2026-10-14
 
 Bryan selected enabling report MCP by default. Published dotfiles 965f041 changes
@@ -42,7 +66,7 @@ The displayed directory is consistent across launch contexts; publication and
 the HTTP public root continue to use the existing configured paths. This change
 is isolated from the concurrent native runtime work and preserves report URLs.
 
-Current project-browsing edition: preview 6 adds counted project groups, combined
+Preview 6 introduced counted project groups, combined
 project/search filters, bookmarkable navigation and project catalog links in
 CLI/MCP receipts. The skill uses stable labels and links relevant earlier reports
 when presenting updates. Existing snapshot files, identities and URLs are

@@ -34,6 +34,16 @@ project's normal artifact location or a scratch export. Prefer bundled assets
 and relative URLs so the published copy works at its own URL. Existing source
 and per-project servers do not need to be changed or stopped.
 
+When authoring a new report for the library, call `report_list(project=...)`
+or `codex-plus-report --json list --project "repository-name"` first. The
+top-level `catalog_url` and `project_url` work even for the first report in
+a project. For an unlabeled report use the unfiltered list and the library
+link alone. In the header or footer, link **Reports** to the catalog and the
+project name to its project view, followed by the current title. Escape link
+attributes and labels. Use an existing menu for full-screen layouts. Omit
+unavailable links and preserve supplied exports and local-only work. Never
+rewrite an earlier snapshot to add navigation.
+
 Check the important content and browser interactions with available tools. HTTP
 hostname hosting does not provide HTTPS-only APIs; provide usable fallbacks for
 controls such as copying text. Static JavaScript interaction is supported, while
@@ -98,8 +108,6 @@ action authority.
 When updating a result or comparing earlier work, inspect the project's existing
 reports with `codex-plus-report --json list --project "repository-name"` or
 `report_list(project=...)`. Link relevant earlier reports in the new HTML and
-use descriptive titles or dates to distinguish them. Publication/get/list
-receipts include `project_url` for the current project catalog when enabled;
-include that link when it helps the reader return to related reports. Do not
-guess a revision chain from a shared project label. Catalog views are per host;
-use explicitly known links for reports on another host.
+use descriptive titles or dates to distinguish them. A shared project label does
+not establish a revision chain. Catalog views are per host. Use explicitly
+known links for reports on another host.

@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler, Request
 
 from .config import config_path, load
-from .store import CHUNK, Store, read_file, timestamp
+from .store import CHUNK, MAX_CATALOG, Store, read_file, timestamp
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -96,7 +96,17 @@ def inspect_hosting(config):
     if not store.initialized():
         return {"state": "store_absent", "url": config.base_url}
     try:
-        expected = read_file(config.data_root / "public/index.html", 2 * 1024 * 1024)
-        return {"url": config.base_url, **verify_http(config.base_url, expected)}
+        expected = read_file(config.data_root / "public/index.html", MAX_CATALOG)
+        result = verify_http(config.base_url, expected)
+        # A newer built-in server can display the same public inventory using
+        # its current layout. External static hosts still serve the original.
+        if result["state"] == "unavailable":
+            page = store.previous_catalog_view()
+            if page is not None:
+                alternate = verify_http(config.base_url,
+                                        {"bytes": len(page), "sha256": hashlib.sha256(page).hexdigest()})
+                if alternate["state"] == "verified":
+                    result = dict(alternate, catalog_source="previous_layout")
+        return {"url": config.base_url, **result}
     except (OSError, ValueError) as error:
         return {"url": config.base_url, "state": "unavailable", "detail": clean_detail(error)}

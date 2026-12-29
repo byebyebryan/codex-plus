@@ -15,7 +15,10 @@ from .store import Store
 
 
 GUIDANCE = """Publish completed static HTML reports and their explicitly prepared assets.
-Choose report structure and visuals to fit the user's task. Publication stores an
+Choose report structure and visuals to fit the user's task. For a new browser
+report, use report_list with its project label to get catalog_url and project_url
+before export. When available, link Reports and the project in the report header
+or footer. Keep standalone and full-screen layouts intact. Publication stores an
 immutable snapshot independently of agent/client lifetime; changed output gets a
 new URL and unchanged output is reused. For authorized browser delivery, check
 the publish receipt and link its exact snapshot URL in the first final answer.
@@ -49,7 +52,7 @@ def definitions(cache_rotation_enabled=False):
          {"source": string(4096), "title": string(256), "entrypoint": string(4096), "project": string(128), "check_delivery": {"type": "boolean"}, "expires_at": string(64)}, ["source", "title"]),
         ("report_get", "Inspect a selected local report and optionally verify its HTTP entrypoint bytes. This does not prove desktop rendering or open a browser.",
          {"report_id": string(64), "check_delivery": {"type": "boolean"}}, ["report_id"]),
-        ("report_list", "Read bounded local published-report inventory, newest first. No agent history, serving setup or state creation.",
+        ("report_list", "Read the local inventory, newest first. Get catalog_url and, with a project filter, project_url even before the first report. No agent history, serving setup or state creation.",
          {"limit": {"type": "integer", "minimum": 1, "maximum": 200}, "cursor": string(64), "project": string(128)}, []),
         ("report_delete", "Explicitly delete one exact published snapshot and update its catalog. Preserve source files, other reports and agent work.",
          {"report_id": string(64)}, ["report_id"]),

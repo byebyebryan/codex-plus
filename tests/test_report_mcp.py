@@ -302,6 +302,33 @@ class ReportMCPTests(unittest.TestCase):
             self.assertIn(flag, response.stdout)
             self.assertEqual(response.stderr, "")
 
+    def test_new_project_can_request_return_links_before_first_publish(self):
+        cfg = self.root / "settings.toml"
+        home = "https://example.invalid/library/"
+        cfg.write_text(f'schema=1\nbase_url="{home}"\n')
+        self.server = Server(cfg, self.store)
+        label = 'North & South + 原型'
+        first = self.call("report_list", {"project": label, "limit": 1})
+        links = first["structuredContent"]
+        self.assertEqual(links["reports"], [])
+        self.assertEqual(links["catalog_url"], home)
+        self.assertEqual(links["project_url"], home + "#project=North%20%26%20South%20%2B%20%E5%8E%9F%E5%9E%8B")
+        self.assertIn(links["project_url"], first["content"][0]["text"])
+        self.assertIsNone(self.call("report_list")["structuredContent"]["project_url"])
+        self.assertFalse(self.store.exists())
+        source = self.root / "index.html"
+        source.write_text("<p>First export</p>")
+        published = self.call("report_publish", {"source": str(source), "project": label,
+                                                 "title": "First", "check_delivery": False})
+        for field in ("catalog_url", "project_url"):
+            self.assertEqual(published["structuredContent"][field], links[field])
+        for settings in (f'base_url="{home}"\ncatalog_enabled=false', ''):
+            cfg.write_text(f'schema=1\n{settings}\n')
+            result = self.call("report_list", {"project": label})["structuredContent"]
+            for field in ("catalog_url", "project_url"):
+                self.assertIsNone(result[field])
+                self.assertIsNone(result["reports"][0][field])
+
     def test_project_filtered_history_returns_catalog_links_without_native_state(self):
         options = self.root / 'report.toml'
         options.write_text('schema=1\nbase_url="http://starship:8787/reports/"\n')

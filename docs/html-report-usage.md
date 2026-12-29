@@ -21,7 +21,7 @@ When the configured report audience is authorized, Codex verifies publication
 and links the exact snapshot in its answer. Open the report to compare the
 same record in both formats. Ask “Update the comparison with the third export
 format” to continue the review. A changed report has a new snapshot URL, and
-the project catalog keeps the earlier snapshots available.
+the project view links earlier snapshots while they remain in the store.
 
 ## From export to browser
 
@@ -80,24 +80,41 @@ codex-plus-report get FULL_REPORT_ID --check-delivery
 codex-plus-report doctor --check-hosting
 ```
 
-Use the **report link** (`url`) for an immutable snapshot. Use the **project
-link** (`project_url`) for a current view of one project or the **catalog link**
-(`catalog_url`) for this host’s whole collection. CLI and MCP publish, get and
-list receipts expose the catalog links when hosting and the catalog are
-configured. Otherwise those fields are null.
+Use the **report link** (`url`) to share an exact snapshot. Open the **library**
+(`catalog_url`, usually `/reports/`) to find other work on this host. A
+**project link** (`project_url`) opens the current reports for one label.
 
-The catalog shows project counts and publication dates. Projects with recent
-activity come first and reports are newest first within each group. Filter
-by project and search by title or project together. **Clear filters** restores
-the whole library.
+- **Latest reports** shows the newest publications across projects, grouped
+  by UTC day, 18 at a time. Select a project beside a title or use the
+  directory. Sort the directory by name, latest activity or report count.
+  On a phone, use the project picker above the list.
+- Press `/` to search by title or project. Search within a project by
+  selecting it first. Esc clears the search box. **Clear filters** returns
+  to all reports.
+- Bookmark a view such as `/reports/#project=reading-list&search=export&page=2`.
+  The project, search and page travel in the URL fragment. Back and reload
+  restore the view. With JavaScript disabled, follow the directory links
+  to the full list of reports grouped by project.
 
-Reuse the same project label, including capitalization, so reports from
-different sessions appear together on the same host. Each host has its own
-catalog. Reports with no label appear under **Uncategorized**. For example,
-`http://starship:8787/reports/#project=reading-list` opens one project on
-Starship. Search and filters live in the URL fragment, so bookmarks and Back
-restore the view. A missing project shows zero matches. `#uncategorized=1`
-selects unlabeled reports while leaving that name available as a project label.
+Reuse the same project label, including capitalization, across sessions. A
+repository name is a convenient default. A missing project shows zero matches.
+`#uncategorized=1` selects unlabeled reports even if a project is also named
+`Uncategorized`. Each host has its own library.
+
+### Link back from a new report
+
+Before exporting, use `report_list(project="reading-list", limit=1)` or run
+`codex-plus-report --json list --project "reading-list" --limit 1`. The top-level
+`catalog_url` and `project_url` give the destinations even before the first
+publication. An unfiltered list has no single project, so its top-level
+`project_url` is null. Both links are null if hosting or the catalog is disabled.
+These are configured destinations. Check delivery separately.
+
+For a report you are writing, a path like **Reports / reading-list / Exporter
+comparison** in the header or footer lets readers return to either view.
+Link the first two labels with the supplied URLs. Use an existing menu in a
+full-screen view. Omit unavailable links. The publisher preserves the submitted
+files byte for byte, including existing exports without this navigation.
 
 For a comparison, link earlier reports in the new HTML and open the snapshots
 in separate tabs. Reports that share a label remain individual snapshots with
@@ -278,6 +295,18 @@ host profiles use `http://HOST:8787/reports/` with `starship`, `snap` or
 - The short hostname must resolve to the serving host’s Tailscale address on both the publisher and viewing desktops. Starship’s host-side mapping corrects its earlier loopback alias. This mapping lives outside chezmoi and needs rechecking after re-enrollment.
 - A full MagicDNS URL also works. Tailscale-managed HTTPS certificates require the full MagicDNS hostname. The report software can run on other networks.
 - Allow the serving port through the host’s firewall. `doctor --check-hosting` verifies HTTP catalog bytes from any configured server without calling Tailscale.
+
+With the catalog enabled, the built-in server redirects its bare host
+address to the configured prefix. A missing snapshot returns HTTP 404 with
+a link back to the library. External hosts keep their own root and error pages.
+
+An older publisher can still write the previous index layout. The new built-in
+server can display that layout using only its public entries. In this case,
+`doctor --check-hosting` can report verified delivery with
+`catalog_source=previous_layout` while the on-disk catalog is stale. Run
+`codex-plus-report catalog-rebuild` with the current version to update the
+static file. A successful catalog update on the next current publication
+also refreshes the index.
 
 ### Manage the built-in server
 

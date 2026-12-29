@@ -1,11 +1,23 @@
-"""Static project library; report content and private provenance stay separate."""
+"""One portable report index with ordinary links and enhanced navigation."""
 
 from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime, timezone
 from html import escape
-from urllib.parse import quote
+from pathlib import Path
+import re
+from urllib.parse import quote, unquote
+from xml.etree import ElementTree
+
+
+STYLE = Path(__file__).with_suffix(".css").read_text(encoding="utf-8")
+SCRIPT = Path(__file__).with_suffix(".js").read_text(encoding="utf-8")
+
+
+# Earlier publishers can remain connected across an independent server upgrade.
+# Only their generated public index is an input to the compatibility view.
+PREVIOUS_HEAD = b'<!doctype html><html lang="en"><head><meta charset="utf-8">'
 
 
 def relative_url(record):
@@ -29,116 +41,168 @@ def publication_label(value):
     return value
 
 
-SCRIPT = """<script>
-const search = document.querySelector('#search');
-const project = document.querySelector('#project');
-if (search && project) {
-  const groups = [...document.querySelectorAll('.project-group')];
-  const count = document.querySelector('#count');
-  const empty = document.querySelector('#empty');
-  function filter() {
-    const query = search.value.toLocaleLowerCase(); let shown = 0;
-    groups.forEach(group => {
-      const selected = !project.value || group.dataset.project === project.value;
-      let matches = 0;
-      group.querySelectorAll('li').forEach(row => {
-        row.hidden = !selected || !row.dataset.search.toLocaleLowerCase().includes(query);
-        if (!row.hidden) matches++;
-      });
-      group.hidden = !matches; shown += matches;
-      group.querySelector('.group-count').textContent = matches + (matches === 1 ? ' report' : ' reports');
-    });
-    count.textContent = shown + (shown === 1 ? ' report' : ' reports');
-    empty.hidden = shown !== 0;
-  }
-  function restore() {
-    project.querySelectorAll('[data-missing]').forEach(option => option.remove());
-    const params = new URLSearchParams(location.hash.slice(1));
-    const selected = params.has('project') ? 'p:' + params.get('project') :
-      params.get('uncategorized') === '1' ? 'u:' : '';
-    const valid = [...project.options].some(option => option.value === selected);
-    if (!valid) {
-      const option = document.createElement('option');
-      option.value = selected; option.dataset.missing = 'true';
-      option.textContent = (selected === 'u:' ? 'Uncategorized (no project)' : params.get('project')) + ' (0)';
-      project.append(option);
-    }
-    project.value = selected; search.value = params.get('search') || ''; filter();
-  }
-  function parameters() {
-    const params = new URLSearchParams();
-    if (project.value.startsWith('p:')) params.set('project', project.value.slice(2));
-    else if (project.value === 'u:') params.set('uncategorized', '1');
-    if (search.value) params.set('search', search.value);
-    const fragment = params.toString();
-    return location.pathname + location.search + (fragment ? '#' + fragment : '');
-  }
-  function remember() {
-    history.replaceState(null, '', parameters()); filter();
-  }
-  search.addEventListener('input', remember);
-  project.addEventListener('change', () => {
-    history.pushState(null, '', parameters()); filter();
-  });
-  document.querySelector('#clear').addEventListener('click', () => {
-    project.value = ''; search.value = ''; remember(); search.focus();
-  });
-  window.addEventListener('hashchange', restore);
-  window.addEventListener('popstate', restore);
-  restore();
-}
-</script>"""
+def _count(number, word="report"):
+    return f"{number} {word}" + ("" if number == 1 else "s")
 
 
-def render(records, enabled=True):
-    content = "<p>Open a report using its direct link.</p>"
-    if enabled:
-        groups = defaultdict(list)
-        for record in sorted(records, key=lambda r: (r["created_at"], r["report_id"]), reverse=True):
-            groups[record.get("project")].append(record)
-        options = [f'<option value="">All projects ({len(records)})</option>']
-        for project in sorted((p for p in groups if p is not None), key=lambda p: (p.casefold(), p)):
-            options.append(f'<option value="{escape("p:" + project, quote=True)}">'
-                           f'{escape(project)} ({len(groups[project])})</option>')
-        if None in groups:
-            options.append(f'<option value="u:">Uncategorized (no project) ({len(groups[None])})</option>')
-        sections = []
-        for number, (project, reports) in enumerate(groups.items()):
-            label = project if project is not None else "Uncategorized (no project)"
-            key = "p:" + project if project is not None else "u:"
-            rows = []
-            for record in reports:
-                href = escape(relative_url(record), quote=True)
-                title = escape(record["title"])
-                date = escape(record["created_at"], quote=True)
-                display_date = escape(publication_label(record["created_at"]))
-                searchable = escape(record["title"] + " " + label, quote=True)
-                expiry = record.get("expires_at")
-                temporary = (f'<time datetime="{escape(expiry, quote=True)}">'
-                             f'Temporary through {escape(publication_label(expiry))}</time>' if expiry else "")
-                rows.append(f'<li data-search="{searchable}"><a href="{href}">{title}</a>'
-                            f'<time datetime="{date}">Published {display_date}</time>{temporary}</li>')
-            count = str(len(rows)) + (" report" if len(rows) == 1 else " reports")
-            sections.append(f'<section class="project-group" data-project="{escape(key, quote=True)}" '
-                            f'aria-labelledby="project-{number}"><header><h2 id="project-{number}">'
-                            f'<a href="{escape(project_fragment(project), quote=True)}">{escape(label)}</a></h2>'
-                            f'<span class="group-count">{count}</span></header><ul>{"".join(rows)}</ul></section>')
-        count = str(len(records)) + (" report" if len(records) == 1 else " reports")
-        content = ('<p class="intro">Browse each project’s reports, newest first. Open reports in separate '
-                   'browser tabs to compare earlier and later results.</p><div class="filters">'
-                   '<label>Project <select id="project">' + "".join(options) + '</select></label>'
-                   '<label>Find a report <input id="search" type="search" placeholder="Title or project"></label>'
-                   '<button id="clear" type="button">Clear filters</button></div>'
-                   f'<p id="count" role="status">{count}</p><p id="empty" hidden>No reports match these filters.</p>'
-                   + "".join(sections))
-    return ("""<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Reports</title>
-<style>
-html{font:17px system-ui,sans-serif;color-scheme:light dark}body{max-width:1000px;margin:3rem auto;padding:0 1rem}
-h1{font-size:2rem}.intro{line-height:1.6}.filters{display:flex;align-items:end;gap:1rem;flex-wrap:wrap}
-label{display:grid;gap:.4rem}input,select,button{font:inherit;padding:.6rem;max-width:100%}
-#count,.group-count,time{font-size:.85rem;opacity:.75}.project-group{margin:2rem 0}
-header{display:flex;align-items:baseline;gap:1rem;flex-wrap:wrap}h2{font-size:1.3rem;margin:0}h2 a{text-decoration:none}
-ul{list-style:none;padding:0}li{padding:1rem 0;border-bottom:1px solid #8885;display:grid;gap:.4rem}
-[hidden]{display:none!important}li a{font-size:1.1rem}time{overflow-wrap:anywhere}
-</style></head><body><main><h1>Reports</h1>""" + content + "</main>" + SCRIPT + "</body></html>\n").encode()
+def _row(record, rank):
+    # Keep the publisher's total order, including ties below browser date precision.
+    href = escape(relative_url(record))
+    title = escape(record["title"])
+    date = escape(record["created_at"])
+    display = escape(publication_label(record["created_at"]))
+    expiry = record.get("expires_at")
+    temporary = (f'<time class="expires" datetime="{escape(expiry)}">'
+                 f'Temporary through {escape(publication_label(expiry))}</time>' if expiry else "")
+    return (f'<li class="entry" data-rank="{rank}">'
+            f'<a class="title" href="{href}">{title}</a>'
+            f'<time datetime="{date}">Published {display}</time>{temporary}</li>')
+
+
+def _inventory(records):
+    groups = defaultdict(list)
+    ordered = sorted(records, key=lambda r: (r["created_at"], r["report_id"]), reverse=True)
+    for rank, record in enumerate(ordered):
+        groups[record.get("project")].append((rank, record))
+
+    options = [f'<option value="">All projects ({len(records)})</option>']
+    links = []
+    sections = []
+    for number, (project, reports) in enumerate(groups.items()):
+        label = escape(project if project is not None else "Uncategorized (no project)")
+        key = escape("p:" + project if project is not None else "u:")
+        rows = "".join(_row(record, rank) for rank, record in reports)
+        anchor = f"group-{number}"
+        fragment = escape(project_fragment(project))
+        sections.append(
+            f'<section class="project-group" data-project="{key}" id="{anchor}" '
+            f'aria-labelledby="project-{number}"><h3 id="project-{number}">'
+            f'<a id="{fragment[1:]}" href="{fragment}">{label}</a>'
+            f'<span class="group-count">{_count(len(reports))}</span></h3><ul>{rows}</ul></section>')
+        # Short local targets work in static viewers with scripting disabled.
+        links.append((project, f'<a class="project" data-key="{key}" href="#{anchor}">'
+                               f'<span>{label}</span><small>{len(reports)}</small></a>',
+                      f'<option value="{key}">{label} ({len(reports)})</option>'))
+
+    links.sort(key=lambda item: (item[0] is None, (item[0] or "").casefold(), item[0]))
+    options.extend(option for _, _, option in links)
+    directory = "".join(link for _, link, _ in links)
+    return directory, "".join(options), "".join(sections), len(groups)
+
+
+_HEAD = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:,">"""
+
+
+def message(title, description, home=None):
+    """Small non-listing landing page, also used for missing report URLs."""
+    link = f'<p><a href="{escape(home)}">Browse the report library →</a></p>' if home else ""
+    return (f"""{_HEAD}<title>{escape(title)}</title>
+<style>html{{color-scheme:light dark;font:17px/1.55 system-ui,sans-serif}}
+main{{max-width:34rem;margin:14vh auto;padding:0 1.2rem}}a{{text-underline-offset:.2em}}</style>
+</head><body><main><h1>{escape(title)}</h1><p>{escape(description)}</p>{link}</main></body></html>\n""").encode()
+
+
+def render(records, enabled=True, *, max_age_days=None):
+    if not enabled:
+        return message("Reports", "Open a report using its direct link.")
+
+    directory, options, sections, projects = _inventory(records)
+    empty = "No reports match these filters." if records else "This library has no reports yet."
+    policy = ""
+    if max_age_days is not None:
+        age = _count(max_age_days, "day")
+        policy = (f"<p>Reports become eligible for removal after {age}. "
+                  "Temporary deadlines or storage limits can remove them sooner.</p>")
+    return f"""{_HEAD}<title>Report library</title>
+<style>{STYLE}</style></head>
+<body id="top"><a class="skip" href="#feed">Skip to reports</a>
+<header class="mast">
+  <div><h1><a href="./">Report library</a></h1>
+    <p class="summary">{_count(len(records))} · {_count(projects, "project")}</p></div>
+  <div class="search enhanced" role="search">
+    <input id="search" type="search" placeholder="Search by title or project"
+      aria-label="Search by title or project" autocomplete="off" spellcheck="false">
+    <kbd aria-hidden="true">/</kbd>
+    <button id="clear-search" type="button" aria-label="Clear search" hidden>×</button>
+  </div>
+</header>
+<main>
+  <aside>
+    <div class="heading"><h2>Projects</h2>
+      <select class="enhanced" id="sort" aria-label="Sort project directory">
+        <option value="name">A–Z</option><option value="recent">Recent</option>
+        <option value="size">Count</option>
+      </select>
+    </div>
+    <nav id="projects" aria-label="Browse projects">
+      <a class="project enhanced" data-key="" href="./"><span>All projects</span><small>{len(records)}</small></a>
+      {directory}
+    </nav>
+    <select id="project" aria-label="Filter reports by project">{options}</select>
+  </aside>
+  <div id="feed" tabindex="-1">
+    <div class="heading">
+      <h2 id="scope" tabindex="-1">Reports by project</h2>
+      <button id="clear" type="button" hidden>Clear filters</button>
+    </div>
+    <div class="meta enhanced"><p id="count" role="status"></p><span>Newest first · UTC</span></div>
+    <p id="empty"{' hidden' if records else ''}>{empty}</p>
+    <div id="results">{sections}</div>
+    <nav id="pages" aria-label="Report pages" hidden></nav>
+  </div>
+</main>
+<footer>{policy}<a href="#top">Back to top ↑</a></footer>
+<script>{SCRIPT}</script></body></html>
+""".encode()
+
+
+def previous_view(data, *, max_age_days=None):
+    """Render the previous static layout in memory, without consulting private metadata."""
+    start = b'<p id="empty" hidden>No reports match these filters.</p>'
+    end = b"</main><script>\nconst search = document.querySelector('#search');"
+    head, found, body = data.partition(start)
+    groups, closed, _ = body.partition(end)
+    count = re.search(rb'<select id="project"><option value="">All projects \(([0-9]{1,5})\)</option>', head)
+    if (not head.startswith(PREVIOUS_HEAD) or not count
+            or not found or not closed or b"<!" in groups):
+        return None
+    # The emitted sections are balanced XML with escaped text. Never copy the
+    # old document's markup, scripts, or arbitrary destinations into the page.
+    records = []
+    try:
+        for section in ElementTree.fromstring(b"<groups>" + groups + b"</groups>"):
+            key = section.attrib["data-project"]
+            if (section.tag != "section" or section.get("class") != "project-group"
+                    or not (key == "u:" or key.startswith("p:"))):
+                return None
+            for row in section.findall("./ul/li"):
+                link = row.find("a")
+                times = row.findall("time")
+                if link is None or not link.text or len(times) not in (1, 2):
+                    return None
+                href = link.attrib["href"]
+                identity, slash, path = href.partition("/")
+                if not slash or not re.fullmatch("[0-9a-f]{64}", identity):
+                    return None
+                entry = unquote(path, errors="strict")
+                if not entry or entry.endswith("/"):
+                    entry += "index.html"
+                if any(part in ("", ".", "..") for part in entry.split("/")):
+                    return None
+                item = {"report_id": identity, "entrypoint": entry, "title": link.text,
+                        "project": None if key == "u:" else key[2:],
+                        "created_at": times[0].attrib["datetime"]}
+                if len(times) == 2:
+                    item["expires_at"] = times[1].attrib["datetime"]
+                if relative_url(item) != href:
+                    return None
+                records.append(item)
+    except (ElementTree.ParseError, KeyError, ValueError):
+        return None
+    if len(records) != int(count[1]):
+        return None
+    return render(records, max_age_days=max_age_days)

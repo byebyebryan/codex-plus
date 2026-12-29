@@ -271,12 +271,28 @@ URLs remain intact. Successful deletion cannot erase browser/downloaded copies.
 No operation resumes an agent, sends a peer message or automatically republishes
 a report whose retention was explicitly ended.
 
-The catalog uses title, optional project, date and URL, newest first. Escape text
-and encode links; metadata cannot inject catalog HTML/scripts. Search/filtering
-are client-side. The report-count bound caps generated catalog size. When disabled,
-serve a non-listing landing page; direct links still work. Keep the prior complete
-index on generation failure, disclose stale state and offer explicit rebuild.
-Browser deletion is outside v1.
+### Library navigation
+
+Generate one static document with escaped labels, encoded relative links and
+the host's configured retention terms. Order reports by publication timestamp
+and report ID, descending. Give each row its rank before grouping by project
+so the browser can reconstruct this order without rounding timestamps. Keep
+all links reachable without JavaScript. Search, pagination and project
+selection run in the browser. Preserve existing fragment links.
+
+Expose `catalog_url` and `project_url` on list responses, including an empty
+project. An unfiltered list has a null top-level project URL. Authors can
+link back before the publisher computes the snapshot identity. Do not change
+submitted bytes. With listing disabled, omit navigation destinations, serve
+the non-listing landing page and preserve direct links.
+
+Keep the prior complete index on generation failure, disclose stale state
+and offer explicit rebuild. Test an older publisher connected across a server
+upgrade. For the previous layout within its 2 MiB read limit, render the
+same public entries in memory. Reject partial inventories and noncanonical
+links from that view and leave the original file alone. Keep GET and HEAD
+consistent, including on missing reports. Verify hosted bytes, browser
+navigation and rollback independently. Browser deletion is outside v1.
 
 ## CLI, MCP and receipts
 

@@ -42,6 +42,11 @@ class ReportPackageTests(unittest.TestCase):
             cwd=self.root, env={"PATH": "/unavailable", "PYTHONPATH": "", "PYTHONDONTWRITEBYTECODE": "1"},
             text=True, capture_output=True, timeout=5, check=True)
         self.assertEqual(json.loads(result.stdout)["publication"], "created")
+        index = (self.root / "data/public/index.html").read_text()
+        self.assertIn('id="projects"', index)
+        for extension in ("css", "js"):
+            asset = self.content[f"codex_plus/reports/catalog.{extension}"].decode()
+            self.assertIn(asset, index)
         self.assertEqual(package.verify_install(release), self.metadata)
         self.assertFalse((release / "codex_plus/native.py").exists())
         config = package.mcp_config(prefix)
@@ -78,7 +83,8 @@ class ReportPackageTests(unittest.TestCase):
         source_content = self.content
         for number in range(9, int(package.VERSION.rsplit('.', 1)[1])):
             version = '0.1.0-preview.' + str(number)
-            inventory = package.PREVIEW_32_FILES if number <= 32 else package.FILES
+            inventory = (package.PREVIEW_32_FILES if number <= 32 else
+                         package.PREVIEW_33_FILES if number <= 38 else package.FILES)
             self.content = {name: source_content[name] for name in inventory}
             self.content['codex_plus/__init__.py'] = ('VERSION = ' + repr(version) + '\n').encode()
             self.content.update(package.plugins(version))
@@ -102,7 +108,7 @@ class ReportPackageTests(unittest.TestCase):
     def test_selected_release_is_verified_and_old_path_survives_selection(self):
         prefix = self.root / "installed"
         previous_version = "0.1.0-preview.33"
-        previous_content = {name: self.content[name] for name in package.FILES}
+        previous_content = {name: self.content[name] for name in package.PREVIEW_33_FILES}
         previous_content['codex_plus/__init__.py'] = ("VERSION = " + repr(previous_version) + "\n").encode()
         previous_content.update(package.plugins(previous_version))
         previous_metadata = package.manifest(previous_content, "0" * 40)
