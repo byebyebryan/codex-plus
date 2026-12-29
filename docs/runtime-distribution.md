@@ -11,16 +11,18 @@ and the independent sessions must already be loaded.
 
 The qualification baseline is Codex 0.162.1. Tests on 0.167.2 also covered
 bounded owner replacement, receipts for slow callbacks and the limits of
-temporary peer sessions. Longer production use and everyday interaction still
-need field evidence.
+temporary peer sessions. [Short checks on 0.180.0](native-qualification-results.md#persistent-mode-and-command-completion)
+covered Persistent mode, existing goals and command completion. Longer
+production use and everyday interaction still need field evidence.
 
 ## One Codex Plus release
 
-[v0.1.0-preview.37](https://github.com/byebyebryan/codex-plus/releases/tag/v0.1.0-preview.37)
-adds [offline status and private receipt explanations](routing-diagnostics.md#daily-status-and-private-receipt-explanations)
-to the daily-work audit, including a native direct-worker census. The
-[report delivery audit](routing-diagnostics.md#retrospective-report-delivery-audit)
-and doctor preflight remain available.
+[v0.1.0-preview.38](https://github.com/byebyebryan/codex-plus/releases/tag/v0.1.0-preview.38)
+updates [monitoring guidance](daily-use.md) and the
+[two named goal loops](workers.md#persistent-mode-and-native-goals) for
+Persistent mode. The coordinator also checks the recorded exit of a short
+command that finishes while a stop request is in flight.
+
 Workers, monitoring and reporting share one version, source commit, tag and
 release. You can install each archive separately. Each component keeps its
 own configuration, data and processes.
@@ -29,17 +31,17 @@ The single release contains three archives, `release.json` and `SHA256SUMS`:
 
 | Component | Archive |
 | --- | --- |
-| Workers | `codex-plus-workers-0.1.0-preview.37.tar.gz` |
-| Monitoring | `codex-plus-runtime-0.1.0-preview.37.tar.gz` |
-| Reporting | `codex-plus-report-0.1.0-preview.37.tar.gz` |
+| Workers | `codex-plus-workers-0.1.0-preview.38.tar.gz` |
+| Monitoring | `codex-plus-runtime-0.1.0-preview.38.tar.gz` |
+| Reporting | `codex-plus-report-0.1.0-preview.38.tar.gz` |
 
 `codex_plus/__init__.py` owns the source and built-artifact version. Both MCP
 adapters, report plugin manifests and all component manifests use it. The worker archive retains
 the existing default and optional legacy identities; packaging does not enable
 legacy skills or change explicit workflow invocation.
 
-The README's released-version declaration anchors published-release guide claims;
-its managed-source declaration anchors the configured release. Pages checks each
+The README anchors guide claims about the published release and the separate
+managed selection for workers and monitoring. Pages checks each
 group for internal consistency. Dated per-host receipts establish installation,
 including offline or rolled-back hosts that retain an older release. Source may
 advance before publication, and publication may precede rollout. These gaps are
@@ -79,24 +81,18 @@ long-operation acceptance remain separate from local fixture results.
 
 ## Current managed state
 
-The following evidence describes the preview.30 coordinated rollout.
+Managed source selects workers and monitoring **preview.38** from `a8a9803`.
+Reporting remains on **preview.33** from `fef7c20`. The doctor reports
+`mixed` for this combination. Check each component's manifest and revision
+to verify the selection.
 
-Managed source selected workers, monitoring and reporting **preview.30**
-from `33de05c` through published chezmoi pins `ac06fb7`.
+On 2026-12-29 UTC, Starship verified all three installed manifests. Fresh
+processes exposed 17 monitoring tools and four reporting tools. Existing
+connections pick up new code on their next normal reconnect. This rollout
+left Snap and Carbon untouched. The [earlier coordinated rollout](reliability-packaging-results.md#preview30-worker-workflow-fixes)
+records their historical status.
 
-| Target | Installed selection | Runtime evidence |
-| --- | --- | --- |
-| Snap default | Preview.30 | Fresh monitoring and reporting processes reported preview.30. The running daemon retained its identity. |
-| Snap Work | Preview.30 worker definitions and skills | Verified native file bytes and modes in the separate Work home. The running Work daemon retained its identity. |
-| Starship | Preview.30 | Fresh monitoring and reporting processes reported preview.30. The running daemon retained its identity. |
-| Carbon | Preview.29 at last verification | The host was offline during this rollout. Preview.30 deployment is pending. |
-
-Snap and Starship retained their preview.29 release directories for rollback.
-Checks covered 54 native role and skill files across three homes.
-Scoped chezmoi diffs were empty after the apply. Already-open sessions adopt
-changes through their native lifecycle.
-
-See the [delivery receipt](reliability-packaging-results.md#preview30-worker-workflow-fixes)
+See the [delivery receipt](reliability-packaging-results.md#preview38-persistent-mode-and-watch-completion)
 and the [worker model guide](workers.md#model-versions). Managed apply projects
 reviewed selections. A separately requested refresh can resolve newer
 account-specific candidates through the same owner.

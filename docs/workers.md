@@ -28,7 +28,7 @@ charge.
 
 ### Persistent mode and native goals
 
-**Source preview.** The two named loops check the current session, including
+Since preview.38, the two named loops check the current session, including
 after a resume or fork. They work without the monitoring component. Choosing
 GPT-6.3 Astra as primary leaves the selected `astra-xhigh` worker and its
 effort alone. Changing a worker version is a separate configuration choice.

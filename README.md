@@ -32,12 +32,18 @@ components you need in the [setup guide](docs/getting-started.md).
 
 ## Current status
 
-**v0.1.0-preview.37** includes seven worker workflows, four current roles,
+**v0.1.0-preview.38** includes seven worker workflows, four current roles,
 and a [private daily-work audit](docs/routing-diagnostics.md#retrospective-daily-work-audit)
 for watches, wakeups, peer handoffs and worker routing. It includes offline
 status, private receipt explanations and a direct-worker census. The
 [report delivery audit](docs/routing-diagnostics.md#retrospective-report-delivery-audit)
 reconciles browser links with native publisher receipts.
+
+In [Persistent mode](docs/daily-use.md), keep active checks in the same turn
+with your chosen primary. Use a watch for independent background work. The
+two [named goal loops](docs/workers.md#persistent-mode-and-native-goals)
+still add their own delegation and review rules when you ask for them.
+Preview.38 also fixes a race where a short command could end other watches.
 
 Preview.30 keeps a continuing goal in its original routing study when the primary
 changes, recovers usage after failed turns, and checks native execution evidence
@@ -143,15 +149,12 @@ separate homes and daemons; native `--profile` alone does not separate state.
 See [multiple environments](docs/environments.md) for portable defaults and the
 existing explicit Snap paths.
 
-The following evidence describes the preview.30 coordinated rollout.
-Managed configuration selected **v0.1.0-preview.30** for workers, monitoring and
-reporting. Snap (default and Work) and Starship verified their installed worker
-files. Fresh MCP processes on both hosts returned 17 monitoring tools and four
-reporting tools. Carbon was offline during rollout. Its last verified release
-was preview.29.
+Managed configuration selects **v0.1.0-preview.38** for workers and monitoring.
+Reporting keeps its [separate version](docs/runtime-distribution.md#current-managed-state).
+The [deployment receipt](docs/reliability-packaging-results.md#preview38-persistent-mode-and-watch-completion)
+covers Starship. Snap and Carbon were outside this rollout.
 
-The [delivery receipt](docs/reliability-packaging-results.md#preview30-worker-workflow-fixes)
-separates publication, managed files and runtime evidence. New private studies record versions per episode; an explicit policy update
+New private studies record versions per episode. An explicit policy update
 lets an existing study continue across model upgrades with its history and
 original bounds intact. See the [observation procedure](docs/routing-diagnostics.md)
 and [implementation handoff](docs/implementation-handoff.md).

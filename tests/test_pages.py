@@ -206,6 +206,20 @@ class PagesTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'inconsistent managed release claim in docs/runtime-distribution.md.*expected 0.1.0-preview.12'):
                 pages.validate_current_guides(root)
 
+    def test_managed_workers_and_monitoring_can_advance_without_reporting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.release_fixture(directory, published='0.1.0-preview.14',
+                                        managed='0.1.0-preview.13')
+            path = root / 'docs/runtime-distribution.md'
+            combined = 'Snap, Starship and Carbon select workers, monitoring and reporting **preview.13**.'
+            split = ('Managed source selects workers and monitoring **preview.13**.\n'
+                     'Reporting remains on **preview.12**.')
+            path.write_text(path.read_text().replace(combined, split))
+            self.assertEqual(pages.validate_current_guides(root), 12)
+            path.write_text(path.read_text().replace('**preview.13**', '**preview.12**'))
+            with self.assertRaisesRegex(ValueError, 'inconsistent managed release claim'):
+                pages.validate_current_guides(root)
+
     def test_managed_source_selection_can_report_a_partial_fleet_rollout(self):
         with tempfile.TemporaryDirectory() as directory:
             root = self.release_fixture(directory, source='0.1.0-preview.19',

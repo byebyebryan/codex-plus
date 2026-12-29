@@ -56,12 +56,13 @@ An observation supplies data, not permission to repair a workload or start a tas
 | Worker bundle | Seven workflow skills and four roles (`luna-max`, `sol-xhigh`, `astra-xhigh`, `terra-6-1-xhigh`) | Routes assignments to workers. The primary reviews their work and makes the final decisions. |
 | Development source | Tests, validators, guides and research reports | Records what was implemented and checked. Installed archives have their own manifests. |
 
-Codex Plus `v0.1.0-preview.37` unifies workers, monitoring and reporting under one
+Codex Plus `v0.1.0-preview.38` unifies workers, monitoring and reporting under one
 version, source commit and release. Optional archives retain each component's
-dependencies and configuration. Managed source selected preview.30 artifacts
-for the coordinated release rollout from `33de05c`. Snap and Starship verified the rollout. Carbon's deployment
-is pending. Snap's default and Work environments retain separate native homes.
-See the [delivery receipt](reliability-packaging-results.md#preview30-worker-workflow-fixes).
+dependencies and configuration. Managed source selects preview.38 artifacts
+for workers and monitoring. Reporting has a [separate selection](runtime-distribution.md#current-managed-state).
+The [deployment receipt](reliability-packaging-results.md#preview38-persistent-mode-and-watch-completion)
+covers Starship. Snap's default and Work environments retain separate native homes.
+
 Changing the selected release updates the files available to the next process.
 An existing MCP connection picks up the change on its normal reconnect. The
 runtime continues to own its journals, report data and hosting.

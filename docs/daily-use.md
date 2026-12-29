@@ -17,9 +17,9 @@ routine reads without using a model turn for each one. This follows the
 background monitoring pattern in Claude Code. A useful change can reach
 the same conversation, though an active turn can delay handling.
 
-**Source preview.** The guidance for Persistent mode and missed reminders
-here applies to the source candidate. Installed previews can give different
-advice. The current session determines which waiting options are available.
+Preview.38 adds guidance for Persistent mode and missed reminders. The
+current session determines which waiting options are available. If an open
+session still offers older guidance, [check the loaded version](runtime-distribution.md#read-only-diagnosis).
 
 ## Choose a follow-up
 

@@ -1,5 +1,33 @@
 # Everyday reliability and native packaging results
 
+## Preview.38 Persistent mode and watch completion
+
+[Release v0.1.0-preview.38](https://github.com/byebyebryan/codex-plus/releases/tag/v0.1.0-preview.38)
+ships from `a8a9803`. In Persistent mode the primary can supervise work
+in the current turn. A watch can observe a separate source and deliver
+an update when the thread is available. Both named goal loops check for
+existing goals before assigning work. The [native checks on Codex 0.180.0](native-qualification-results.md#persistent-mode-and-command-completion)
+also reproduced and verified the fix for a command that exited while its
+watch was stopping.
+
+The [release commit](https://github.com/byebyebryan/codex-plus/commit/a8a9803cd736bea88aabd86d5a764ece6057f1c1)
+passed 718 tests on each of Python 3.11 and 3.14. Two clean builds produced
+identical files. All five public downloads matched the build. Isolated
+installations switched monitoring and reporting between preview.37 and
+preview.38 in both directions.
+
+On 2026-12-29 UTC, Starship updated workers from preview.30 and monitoring
+from preview.37 through chezmoi. The check compared all 44 runtime files
+and 45 worker files, including the seven installed skill directories, with
+the published archives. The four role files and model preferences stayed
+unchanged. Reporting remained on preview.33. All three installed manifests
+verified, and the scoped chezmoi status and diff were empty.
+
+Fresh MCP processes returned 17 monitoring tools and four reporting tools.
+The running Codex owners and report server retained their identities. The
+previous runtime and worker files are available for rollback. This check
+did not measure versions in existing conversations or change Snap or Carbon.
+
 ## Preview.30 worker workflow fixes
 
 [Release v0.1.0-preview.30](https://github.com/byebyebryan/codex-plus/releases/tag/v0.1.0-preview.30)

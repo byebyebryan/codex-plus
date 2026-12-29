@@ -29,6 +29,11 @@ the source unresolved. Queue methods, the database schema, default timings,
 role pins, studies and audit formats are unchanged. Check the selected
 components on each host before inferring installed behavior.
 
+The [preview.38 release and deployment receipt](reliability-packaging-results.md#preview38-persistent-mode-and-watch-completion)
+records the public artifacts and Starship checks. Workers and monitoring
+advanced together. Reporting stayed on preview.33. Snap and Carbon were
+outside this rollout.
+
 Preview.30 keeps a continuing goal in the routing study that enrolled it,
 recovers usage attribution after a failed turn, and checks native execution
 evidence when reporting Luna handoffs. Native qualification covered all four
