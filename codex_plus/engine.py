@@ -12,7 +12,7 @@ import uuid
 
 from .control import delivery_decision
 from .framing import Lines
-from .native import Client, RpcError
+from .native import Client, RpcError, RpcResponseError
 from .peers import PeerReader, snapshot, classification
 from .presentation import render_event
 from .access import current as current_source_permissions, snapshot as permission_snapshot, configured_mcp
@@ -267,7 +267,17 @@ class Engine:
             return
         source.stop_reason = reason
         timeout = 10 if deadline is None else self._remaining(deadline)
-        self.client.call('command/exec/terminate', {'processId': source.process_id}, timeout=timeout)
+        try:
+            self.client.call('command/exec/terminate', {'processId': source.process_id}, timeout=timeout)
+        except RpcResponseError:
+            # A short read can exit after emitting its last line but before
+            # terminate reaches the owner. Only its own exit proves it ended.
+            if not self.client.command_exited(source.request_id):
+                raise
+            if reason == 'event_limit_reached':
+                # Let _drain record the actual exit, including nonzero status.
+                source.stop_reason = None
+                return
         self.store.source(job_id, 'stop_requested', reason, self.generation)
         if reason == 'event_limit_reached':
             self.store.notice(job_id, reason)

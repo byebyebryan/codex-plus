@@ -23,6 +23,10 @@ class RpcError(RuntimeError):
     pass
 
 
+class RpcResponseError(RpcError):
+    """An explicit failure reply to one request, distinct from transport loss."""
+
+
 def listener_identity(requested: str) -> dict[str, Any]:
     resolved = Path(requested).resolve(strict=True)
     rows = [line.split() for line in Path('/proc/net/unix').read_text().splitlines()[1:]]
@@ -189,8 +193,15 @@ class Client:
             self.receive(remaining)
         response = self.responses.pop(request_id)
         if 'error' in response:
-            raise RpcError(json.dumps(response['error']))
+            raise RpcResponseError(json.dumps(response['error']))
         return response['result']
+
+    def command_exited(self, request_id: int) -> bool:
+        """Check for this command's exit without consuming its pending response."""
+        reply = self.responses.get(request_id, {})
+        result = reply.get('result')
+        return (reply.get('id') == request_id and 'error' not in reply
+                and isinstance(result, dict) and type(result.get('exitCode')) is int)
 
     def call(self, method: str, params: dict, timeout: float = 10) -> dict:
         deadline = time.monotonic() + timeout

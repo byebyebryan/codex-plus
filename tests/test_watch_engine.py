@@ -187,6 +187,90 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.store.job(job)['source_state'], 'error')
         self.assertEqual(self.store.events(job), [])
 
+    def race_command_exit(self, job, result, *, unrelated=False, disconnect=False, engine=None):
+        # Native output and the command's final response are separate frames.
+        # Deliver the latter while waiting for the terminate response.
+        engine = engine or self.engine
+        backend = engine.client
+        source = engine.sources[job]
+        client = Client.__new__(Client)
+        client.responses = backend.responses
+        original, result_for_other = backend.call, backend.result
+        backend.command_exited = client.command_exited
+        backend.result = lambda rid: client.result(rid) if rid == source.request_id else result_for_other(rid)
+
+        def call(method, params, **kwargs):
+            if method != 'command/exec/terminate' or params['processId'] != source.process_id:
+                return original(method, params, **kwargs)
+            rid = source.request_id + (100 if unrelated else 0)
+            if result is not None:
+                client.responses[rid] = {'id': rid, 'result': result}
+            if disconnect:
+                raise RpcError('transport EOF')
+            client.responses[900] = {'id': 900, 'error': {'code': -32600, 'message': 'no active command'}}
+            return client.result(900)
+        backend.call = call
+
+    def test_periodic_exit_crossing_event_limit_keeps_exact_receipt_and_sibling(self):
+        self.spec.update(command_interval=1, event_limit=1, notify_end=True)
+        job, process = self.source()
+        sibling, _ = self.source()
+        self.race_command_exit(job, {'exitCode': 0})
+        self.backend.output(process, b'one\n')
+        self.tick()
+        self.assertFalse(self.backend.closed)
+        self.assertIn(sibling, self.engine.sources)
+        self.assertNotIn(job, self.engine.sources)
+        self.assertNotIn(job, self.engine.command_due)
+        self.assertNotIn(process, self.backend.process_ids)
+        self.assertEqual(self.store.job(job)['source_state'], 'completed')
+        observation, notice = self.store.events(job)
+        self.assertEqual(observation['observation'], 'one')
+        self.assertEqual(json.loads(notice['observation'])['source_lifecycle'], 'event_limit_reached')
+        self.assertEqual(self.backend.responses, {})
+        self.now += 2
+        self.tick()
+        self.assertEqual(len(self.backend.commands), 2)
+
+    def test_racing_nonzero_exit_is_still_a_source_error(self):
+        self.spec.update(command_interval=1, event_limit=1)
+        job, process = self.source()
+        self.race_command_exit(job, {'exitCode': 9})
+        self.backend.output(process, b'one\n')
+        self.tick()
+        self.assertEqual(self.store.job(job)['source_state'], 'error')
+        self.assertEqual(self.store.job(job)['source_detail'], 'source exit 9')
+        self.assertNotIn(job, self.engine.command_due)
+        self.assertFalse(self.backend.closed)
+
+    def test_no_exit_inferred_from_another_command_or_invalid_receipt(self):
+        for result, unrelated, disconnect in ((None, False, False), ({'exitCode': 0}, True, False), ({}, False, False),
+                ({'exitCode': False}, False, False), ({'exitCode': 0}, False, True)):
+            with self.subTest(result=result, unrelated=unrelated, disconnect=disconnect):
+                with tempfile.TemporaryDirectory() as folder, closing(Store(Path(folder))) as store:
+                    backend = Backend(self.binding)
+                    engine = Engine(store, self.binding, backend)
+                    job = store.create('watch', {**self.spec, 'event_limit': 1})
+                    engine.tick(receive=False)
+                    self.race_command_exit(job, result, unrelated=unrelated, disconnect=disconnect, engine=engine)
+                    backend.output(backend.commands[0][1]['processId'], b'one\n')
+                    engine.tick(receive=False)
+                    self.assertEqual(store.job(job)['source_state'], 'lost')
+                    self.assertTrue(backend.closed)
+
+    def test_explicit_cancel_crossing_exit_does_not_restart_periodic_read(self):
+        self.spec.update(command_interval=1)
+        job, process = self.source()
+        self.race_command_exit(job, {'exitCode': 0})
+        self.store.cancel(job)
+        self.backend.output(process, b'late\n')
+        self.tick()
+        self.assertEqual(self.store.job(job)['source_state'], 'stopped')
+        self.assertEqual(self.store.job(job)['intent'], 'cancelled')
+        self.assertEqual(self.store.events(job), [])
+        self.assertNotIn(job, self.engine.command_due)
+        self.assertFalse(self.backend.closed)
+
     def test_cancel_inflight_native_admission_preserves_truth(self):
         job = self.store.create('watch', self.spec)
         event = self.store.emit(job, 'fixture')
