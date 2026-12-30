@@ -32,17 +32,24 @@ components you need in the [setup guide](docs/getting-started.md).
 
 ## Current status
 
-**v0.1.0-preview.39** includes a [searchable report library](docs/html-report-usage.md#find-and-share-earlier-reports).
-Browse the latest reports across projects or bookmark one project and its
-search results. Authors can [link back to the library](docs/html-report-usage.md#link-back-from-a-new-report)
-before publishing a project's first report. Existing snapshot URLs stay intact.
+**v0.1.0-preview.40** includes a [read-only cache preview](docs/html-report-usage.md#preview-a-running-cache)
+and [portable ZIP exports](docs/html-report-usage.md#save-a-portable-copy).
+See which reports would leave the cache and which surviving reports link
+to them. Save the reports you want to keep together, then open the extracted
+index offline. [Release and verification](docs/reliability-packaging-results.md#preview40-report-preview-export-and-delivery-audit).
+
+Browse the [searchable library](docs/html-report-usage.md#find-and-share-earlier-reports)
+across projects or bookmark one project and its search results. Authors can
+[link back to the library](docs/html-report-usage.md#link-back-from-a-new-report)
+before publishing a project's first report.
 
 The release retains all seven worker workflows and four current roles.
 The [private daily-work audit](docs/routing-diagnostics.md#retrospective-daily-work-audit)
 covers watches, wakeups, peer handoffs and routing, with offline status,
 private receipt explanations and a direct-worker census. The
 [report delivery audit](docs/routing-diagnostics.md#retrospective-report-delivery-audit)
-reconciles browser links with native publisher receipts.
+reconciles browser links with native publisher receipts. It now skips
+explicitly asynchronous updates when identifying the first final answer.
 
 In [Persistent mode](docs/daily-use.md), keep active checks in the same turn
 with your chosen primary. Use a watch for independent background work. The

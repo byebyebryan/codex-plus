@@ -17,11 +17,13 @@ production use and everyday interaction still need field evidence.
 
 ## One Codex Plus release
 
-[v0.1.0-preview.39](https://github.com/byebyebryan/codex-plus/releases/tag/v0.1.0-preview.39)
-adds a [cross-project library](html-report-usage.md#find-and-share-earlier-reports)
-to the reporting component. The report skill and MCP instructions explain
-how to link a new report back to its project. Restart the owned report server
-to load the new routes. Its startup rebuilds the catalog.
+[v0.1.0-preview.40](https://github.com/byebyebryan/codex-plus/releases/tag/v0.1.0-preview.40)
+adds [active cache previews](html-report-usage.md#preview-a-running-cache)
+and [portable exports](html-report-usage.md#save-a-portable-copy) to reporting.
+Upgrade monitoring for the [delivery audit correction](routing-diagnostics.md#retrospective-report-delivery-audit).
+The commands use the newly selected package on the next invocation. Moving
+from preview.39 requires no cache migration or server restart. Workers can
+stay on their existing release. See the [verification results](reliability-packaging-results.md#preview40-report-preview-export-and-delivery-audit).
 
 Workers, monitoring and reporting share one version, source commit, tag and
 release. You can install each archive separately. Each component keeps its
@@ -31,9 +33,9 @@ The single release contains three archives, `release.json` and `SHA256SUMS`:
 
 | Component | Archive |
 | --- | --- |
-| Workers | `codex-plus-workers-0.1.0-preview.39.tar.gz` |
-| Monitoring | `codex-plus-runtime-0.1.0-preview.39.tar.gz` |
-| Reporting | `codex-plus-report-0.1.0-preview.39.tar.gz` |
+| Workers | `codex-plus-workers-0.1.0-preview.40.tar.gz` |
+| Monitoring | `codex-plus-runtime-0.1.0-preview.40.tar.gz` |
+| Reporting | `codex-plus-report-0.1.0-preview.40.tar.gz` |
 
 `codex_plus/__init__.py` owns the source and built-artifact version. Both MCP
 adapters, report plugin manifests and all component manifests use it. The worker archive retains

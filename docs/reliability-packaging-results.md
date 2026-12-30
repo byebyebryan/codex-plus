@@ -1,5 +1,38 @@
 # Everyday reliability and native packaging results
 
+## Preview.40 report preview, export and delivery audit
+
+[Release v0.1.0-preview.40](https://github.com/byebyebryan/codex-plus/releases/tag/v0.1.0-preview.40)
+ships from [`58a4717`](https://github.com/byebyebryan/codex-plus/commit/58a47179849271b8c21e015b1155fcd189005a3e).
+Python 3.11 and 3.14 each passed 753 tests. Both builds produced the same
+five files. The draft and public downloads matched the local files and
+GitHub's digests. [Validation](https://github.com/byebyebryan/codex-plus/actions/runs/52746333662)
+and [Pages](https://github.com/byebyebryan/codex-plus/actions/runs/52746333680)
+passed on the tagged commit.
+
+The [active preview](html-report-usage.md#preview-a-running-cache) uses the
+publisher's retention rules. In an isolated library it identified the
+affected links for expiry and capacity. A preview.39 publisher removed the
+two predicted capacity victims. Preview and export preserved the fixture's
+files and view records.
+
+The [export](html-report-usage.md#save-a-portable-copy) from the downloaded
+reporting archive opened offline after all three fixture reports left the
+cache. Chromium and Firefox followed links between the two selected reports,
+loaded local assets and returned to the saved index with JavaScript enabled
+and disabled. The third report was excluded. Pages that depend on a running
+service or generate URLs at runtime still need their own offline checks.
+
+The downloaded monitoring package passed ten [audit](routing-diagnostics.md#retrospective-report-delivery-audit)
+cases. Async updates and questions left the final-answer window open.
+An async-only turn, an earlier ordinary final with different links, a failed
+receipt and a late receipt earned no credit in the corresponding fixtures.
+
+Isolated installs upgraded to preview.40, rolled back and selected preview.40
+again with reporting preview.39 and monitoring previews .38 and .39. The
+[managed selection](runtime-distribution.md#current-managed-state) is tracked
+separately from these package checks.
+
 ## Preview.39 report library navigation
 
 [Release v0.1.0-preview.39](https://github.com/byebyebryan/codex-plus/releases/tag/v0.1.0-preview.39)

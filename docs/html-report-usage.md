@@ -122,13 +122,13 @@ their original links. You choose which reports to compare.
 
 ### Save a portable copy
 
-The source checkout provides an owner-only ZIP export. Choose a published
+Preview.40 adds an owner-only ZIP export. Choose a published
 report by its full ID from the list. Repeat `--include` for each additional
 snapshot you want to keep with it.
 
 ```sh
-scripts/codex-plus-report --json list --project reading-list
-scripts/codex-plus-report export "$report_id" --include "$comparison_id" \
+codex-plus-report --json list --project reading-list
+codex-plus-report export "$report_id" --include "$comparison_id" \
   --output "$HOME/reading-list.zip"
 ```
 
@@ -242,6 +242,11 @@ digest changed. The four report MCP tools stay the same; when the
 selected config enables cache rotation, `report_publish` is marked destructive.
 MCP has no cache lifecycle tools.
 
+**Rolling back from preview.40 to preview.39** keeps the same catalog,
+snapshot URLs and active cache. Select the verified previous package.
+Preview.39 offers the initial activation preview only. It cannot export
+ZIPs. Archives already saved can still be opened independently.
+
 **Rolling back from preview.39 to preview.33** keeps the same active cache.
 Preserve the configuration and store marker. Verify the previous archive,
 select it together with its matching skill, restart the owned server and
@@ -315,13 +320,13 @@ Disable the timer before rolling back to a publisher without `expire`.
 
 ### Preview a running cache
 
-The source checkout also supports `cache-preview` after activation. Use the
+Preview.40 also supports `cache-preview` after activation. Use the
 owner CLI on the publishing host. These examples use the selected store.
 
 ```sh
-scripts/codex-plus-report cache-preview
-scripts/codex-plus-report --json cache-preview --incoming-bytes 1048576
-scripts/codex-plus-report cache-preview --as-of 2030-02-01T00:00:00Z
+codex-plus-report cache-preview
+codex-plus-report --json cache-preview --incoming-bytes 1048576
+codex-plus-report cache-preview --as-of 2030-02-01T00:00:00Z
 ```
 
 With no options, inspect the current inventory without adding a report.

@@ -1,6 +1,6 @@
 # Implementation handoff
 
-**Source changes following preview.39.** The owner report CLI can now
+**Preview.40 · 2026-12-30 UTC.** The owner report CLI can now
 [preview rotation on an active cache](html-report-usage.md#preview-a-running-cache)
 and [save selected reports for offline use](html-report-usage.md#save-a-portable-copy).
 The activation digest still belongs only to the initial migration. A running
@@ -12,8 +12,9 @@ does not change the cache. Neither operation adds an MCP tool.
 The monitoring archive's [delivery audit](routing-diagnostics.md#retrospective-report-delivery-audit)
 ignores explicit async messages when identifying the first final answer.
 The native item and transcript checks share the same rule. Existing turn
-identity, timing and URL checks still apply. These are checkout changes.
-The published preview.39 artifacts and installed selectors are unchanged.
+identity, timing and URL checks still apply. The [release receipt](reliability-packaging-results.md#preview40-report-preview-export-and-delivery-audit)
+covers the published archives, offline browsers and rollback checks. See the
+[managed selection](runtime-distribution.md#current-managed-state) separately.
 
 **Preview.39 · 2026-12-30 UTC.** The [report library](html-report-usage.md#find-and-share-earlier-reports)
 opens with recent work across projects. Its project directory, title search
