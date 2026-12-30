@@ -31,6 +31,7 @@ def readable(value):
         for row in value["victims"]:
             lines.append(f'{row["title"]} ({row["reason"]}, {row["bytes"]} bytes, source {row["source_status"]}, '
                          f'{len(row["referenced_by"])} referring reports)')
+            lines.append(f'  Age or expiry deadline {row["eligible_at"]}')
             lines.append('  ' + row["report_id"])
             for ref in row["referenced_by"]:
                 lines.append(f'  {ref["kind"]} from {ref["title"]} ({ref["page"]}, {ref["report_id"]})')

@@ -105,6 +105,19 @@ class PortableExportTests(unittest.TestCase):
             self.assertIn(first["url"], body)
             self.assertIn("https://other.example", body)
 
+    def test_root_and_network_relative_links_keep_their_web_origin(self):
+        item = self.publish("Here", '<a href="/help#one">Help</a><a href="//other.example/help">More</a>'
+                            '<a href="https://EXAMPLE.org:443/r/#project=Example">Library</a>'
+                            '<a href="mailto:reader@example.org">Contact</a>')
+        key = item["report_id"]
+        self.store.export(key, self.output)
+        with zipfile.ZipFile(self.output) as archive:
+            body = archive.read(f"reports/{key}/index.html").decode()
+            self.assertIn('href="https://example.org/help#one"', body)
+            self.assertIn('href="https://other.example/help"', body)
+            self.assertIn('href="../../index.html"', body)
+            self.assertIn('href="mailto:reader@example.org"', body)
+
     def test_no_overwrite_and_no_store_output(self):
         key = self.publish("Original", "ok")["report_id"]
         self.output.write_bytes(b"existing")

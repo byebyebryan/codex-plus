@@ -167,16 +167,16 @@ class _PortablePage(HTMLParser):
             if len(raw) > rotation.MAX_URL_CHARS:
                 raise ValueError("HTML reference exceeds export limit")
             url = urlsplit(urljoin(base, raw))
-            member = rotation.resolve_member(home, base, raw, reports)
+            library_path = rotation.library_path(home, url)
+            member = rotation.resolve_member(library_path, reports)
             if member:
                 dest = "reports/" + member[0] + "/" + member[1]
-            elif ((url.scheme, url.netloc) == (home.scheme, home.netloc)
-                  and url.path in (home.path, home.path.rstrip("/"), home.path + "index.html")):
+            elif library_path in ("", "index.html"):
                 return posixpath.relpath("index.html", directory)
             else:
                 # Keep references outside the selected set online. No linked
                 # content is fetched or silently added to the export.
-                return url.geturl() if self.base or url.geturl().startswith(base_url) else raw
+                return url.geturl() if url.scheme in ("http", "https") else raw
             path = quote(posixpath.relpath(dest, directory))
             return urlunsplit(("", "", path, url.query, url.fragment))
 

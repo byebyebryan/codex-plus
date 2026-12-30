@@ -75,7 +75,7 @@ class _References(HTMLParser):
         self.remaining = remaining
 
     def add(self, kind, value):
-        if not value or not value.strip() or value.lstrip().startswith("#"):
+        if value is None:
             return
         if value.lstrip()[:5].lower() == "data:":
             return
@@ -113,20 +113,26 @@ def _origin(url):
     return url.scheme, url.hostname, url.port if url.port is not None else (443 if url.scheme == "https" else 80)
 
 
-def resolve_member(home, base, href, reports):
-    # Resolve URLs only into known manifest members. Never turn a link into
-    # a filesystem path or use it to initiate an HTTP request.
+def library_path(home, url):
+    """Return a library-relative URL path, or None for another site or route."""
     try:
-        url = urlsplit(urljoin(base, href))
         if url.username is not None or _origin(url) != _origin(home):
             return None
         prefix = unquote(home.path, errors="strict")
         path = unquote(url.path, errors="strict")
     except ValueError:
         return None
-    if not path.startswith(prefix):
+    if path == prefix.rstrip("/"):
+        return ""
+    return path[len(prefix):] if path.startswith(prefix) else None
+
+
+def resolve_member(path, reports):
+    # Resolve URLs only into known manifest members. Never turn a link into
+    # a filesystem path or use it to initiate an HTTP request.
+    if not path:
         return None
-    key, _, name = path[len(prefix):].partition("/")
+    key, _, name = path.partition("/")
     if key not in reports:
         return None
     files = reports[key]["snapshot"]["files"]
@@ -173,7 +179,15 @@ class StaticLinks:
         finally:
             self.remaining = parser.remaining
         for kind, href in parser.targets:
-            resolved = resolve_member(self.home, base, href, self.reports)
+            # A fragment normally stays on this page, but a base element
+            # can send it to a different snapshot.
+            if not parser.base and (not href or href.startswith("#")):
+                continue
+            try:
+                url = urlsplit(urljoin(base, href))
+            except ValueError:
+                continue
+            resolved = resolve_member(library_path(self.home, url), self.reports)
             if resolved:
                 yield kind, *resolved
 

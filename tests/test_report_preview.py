@@ -102,6 +102,15 @@ class ActivePreviewTests(unittest.TestCase):
         self.assertEqual({r["title"] for r in self.store.list()["reports"]},
                          {"Keep", "Reference", "Recent", "Added"})
 
+    def test_base_can_send_fragment_links_to_an_outgoing_page(self):
+        old = self.publish("Old", 0, '<h1 id="chart">Data</h1>')
+        current = self.publish("Current", 5, f'<base href="{old["url"]}"><a href="#chart">Data</a>')
+        self.publish("Local", 5, '<a href="#chart">Local</a>')
+        result = self.store.preview_rotation(as_of=instant(10))
+        victim, = result["victims"]
+        self.assertEqual([r["report_id"] for r in victim["referenced_by"]], [current["report_id"]])
+        self.assertIn(victim["eligible_at"], cli.readable(result))
+
     def test_byte_pressure_after_age_and_explicit_expiry(self):
         self.store = Store(replace(self.config, max_bundle_bytes=100, max_store_bytes=100))
         self.publish("Age", 0, "a" * 15, expires_at=instant(6))
@@ -193,6 +202,19 @@ class ActivePreviewTests(unittest.TestCase):
                 self.assertEqual(got["impact"]["affected_reports"], 0)
                 if case != "unavailable":
                     page.unlink()
+
+    def test_replaced_bundle_directory_is_not_a_present_entrypoint(self):
+        self.publish("Bundle", 0)
+        source = self.root / "Bundle"
+        (source / "index.html").unlink()
+        source.rmdir()
+        source.write_text("unrelated file")
+        html = self.root / "Single.html"
+        html.write_text("Standalone")
+        self.store.publish(html, "Standalone")
+        victims = self.store.preview_rotation(as_of=instant(15))["victims"]
+        self.assertEqual([(r["title"], r["source_status"]) for r in victims],
+                         [("Bundle", "unknown"), ("Standalone", "present")])
 
     def test_scan_bounds_leave_impact_explicitly_partial(self):
         old = self.publish("Old", 0)

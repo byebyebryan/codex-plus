@@ -729,10 +729,17 @@ class Store:
             if path.is_relative_to(self.root) or self.root.is_relative_to(path):
                 return "unknown"
             no_links(path)
-            if stat.S_ISDIR(path.lstat().st_mode):
-                path = path / record["snapshot"]["entrypoint"]
+            snapshot = record["snapshot"]
+            mode = path.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                path = path / snapshot["entrypoint"]
                 no_links(path)
-            return "present" if stat.S_ISREG(path.lstat().st_mode) else "unknown"
+                mode = path.lstat().st_mode
+            elif path.name != snapshot["entrypoint"] or len(snapshot["files"]) != 1:
+                # Only a single-file publication can use the source itself
+                # as its entrypoint. A bundle may have since been replaced.
+                return "unknown"
+            return "present" if stat.S_ISREG(mode) else "unknown"
         except FileNotFoundError:
             return "missing"
         except (OSError, ValueError):
