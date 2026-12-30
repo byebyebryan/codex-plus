@@ -277,6 +277,41 @@ Confirm the selected executable supports `expire`, preview the configured
 store, then enable the user timer through the host's managed configuration.
 Disable the timer before rolling back to a publisher without `expire`.
 
+### Preview a running cache
+
+The source checkout also supports `cache-preview` after activation. Use the
+owner CLI on the publishing host. These examples use the selected store.
+
+```sh
+scripts/codex-plus-report cache-preview
+scripts/codex-plus-report --json cache-preview --incoming-bytes 1048576
+scripts/codex-plus-report cache-preview --as-of 2030-02-01T00:00:00Z
+```
+
+With no options, inspect the current inventory without adding a report.
+`--incoming-bytes` models a distinct publication, including one report slot
+even at zero bytes. `--as-of` advances the clock to a future time with an
+explicit offset. Combine them to test both age and capacity against the
+present library and view history. An identical retry, a new view, another
+publication or a configuration change can produce a different result.
+
+An active preview returns `mode=active`, the projected count and bytes,
+and the reports that would leave. Each includes its removal reason, age or
+expiry deadline, local source status and one example per surviving report
+that references it. A present source means the recorded file or directory
+entrypoint exists. Its contents may have changed. A missing source can have
+copies elsewhere. An unsafe path or different originating host is unknown.
+The output omits local authoring paths.
+
+The scan starts at each surviving entrypoint, follows local HTML pages and
+checks static links and common embedded resources against the configured
+library and snapshot manifests. It excludes scripts that generate links,
+CSS references and external sites. It never requests linked URLs. Inspect
+`impact.gaps` if coverage is partial, including when the host is unconfigured,
+a page cannot be verified or a scan bound is reached. Counts in a partial
+scan are lower bounds. The preview leaves snapshots, view times and cache
+policy alone. It creates no activation digest and cannot apply a rotation.
+
 ## Configuration and hosting
 
 ### Choose the config and store

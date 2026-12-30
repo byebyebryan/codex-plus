@@ -13,6 +13,25 @@ from .store import Store
 
 
 def readable(value):
+    if value.get("mode") == "active" and "impact" in value:
+        incoming = value["incoming_bytes"]
+        scenario = "existing reports only" if incoming is None else f"one new report of {incoming} bytes"
+        projected = value["projected"]
+        impact = value["impact"]
+        lines = [f'Active cache preview (read-only) at {value["as_of"]}, {scenario}.',
+                 f'{len(value["victims"])} would leave. Projected use is {projected["reports"]} reports '
+                 f'and {projected["bytes"]} bytes.',
+                 f'{impact["affected_reports"]} surviving reports have identified static references.']
+        if impact["gaps"]:
+            lines.append("Partial scan. Additional links may be affected. " +
+                         ", ".join(f"{k}={v}" for k, v in impact["gaps"].items()))
+        for row in value["victims"]:
+            lines.append(f'{row["title"]} ({row["reason"]}, {row["bytes"]} bytes, source {row["source_status"]}, '
+                         f'{len(row["referenced_by"])} referring reports)')
+            lines.append('  ' + row["report_id"])
+            for ref in row["referenced_by"]:
+                lines.append(f'  {ref["kind"]} from {ref["title"]} ({ref["page"]}, {ref["report_id"]})')
+        return "\n".join(lines)
     if "publication" in value:
         status = value["publication"]
         output = [f'{value["title"]} ({status})', value.get("url") or "Hosting is unconfigured; the report is stored locally."]
@@ -90,7 +109,9 @@ def main(argv=None):
     expire = commands.add_parser("expire", help="Inspect or remove temporary reports past their deadline")
     expire.add_argument("--limit", type=int, default=100, help="Maximum records to inspect (default: 100; maximum: 200)")
     expire.add_argument("--apply", action="store_true", help="Delete eligible temporary snapshots")
-    commands.add_parser("cache-preview", help="Preview age and capacity cache rotation without changing the store")
+    preview = commands.add_parser("cache-preview", help="Preview activation or inspect active cache rotation read-only")
+    preview.add_argument("--incoming-bytes", type=int, help="Active cache only. Simulate one new report of this size")
+    preview.add_argument("--as-of", help="Active cache only. Simulate a future ISO timestamp with timezone offset")
     activate = commands.add_parser("cache-activate", help="Activate cache rotation after reviewing its exact plan")
     activate.add_argument("--expected-plan", required=True, help="Plan digest returned by cache-preview")
     commands.add_parser("cache-deactivate", help="Disable cache rotation while keeping the store compatible")
@@ -112,7 +133,8 @@ def main(argv=None):
             if args.check_hosting: value["hosting"] = inspect_hosting(store.config)
         elif args.command == "repair": value = store.repair(apply=args.apply)
         elif args.command == "expire": value = store.expire(apply=args.apply, limit=args.limit)
-        elif args.command == "cache-preview": value = store.preview_rotation()
+        elif args.command == "cache-preview":
+            value = store.preview_rotation(incoming_bytes=args.incoming_bytes, as_of=args.as_of)
         elif args.command == "cache-activate": value = store.activate_rotation(args.expected_plan)
         elif args.command == "cache-deactivate": value = store.deactivate_rotation()
         else:

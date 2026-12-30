@@ -174,6 +174,7 @@ EXPECTED_FILES = {
     "tests/test_reports.py",
     "tests/report_catalog_browser.cjs",
     "tests/test_report_rotation.py",
+    "tests/test_report_preview.py",
     "tests/test_report_mcp.py",
     "tests/test_report_package.py",
     "codex_plus/reports/__init__.py",

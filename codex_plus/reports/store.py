@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
 import hashlib
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -688,7 +689,7 @@ class Store:
         if observed != published:
             raise ValueError("report cache public inventory differs from metadata; inspect doctor/repair")
 
-    def _rotation_plan(self, inventory, *, incoming_bytes=None):
+    def _rotation_plan(self, inventory, *, incoming_bytes=None, as_of=None):
         self._check_rotation_inventory(inventory)
         if any(record.get("deletion_reason") == "rotated" for record in inventory):
             raise ValueError("report cache has an unmatched rotation record; inspect doctor/repair")
@@ -696,7 +697,7 @@ class Store:
         if reservations:
             raise ValueError("report cache requires drained staging; inspect doctor/repair")
         status, _ = self.capacity_status(inventory, [])
-        return rotation.plan(self.config, inventory, status, timestamp(), self._last_view,
+        return rotation.plan(self.config, inventory, status, as_of or timestamp(), self._last_view,
                              incoming_bytes=incoming_bytes)
 
     def _activation_plan(self):
@@ -713,11 +714,79 @@ class Store:
         plan["plan_digest"] = hashlib.sha256(canonical(plan)).hexdigest()
         return plan
 
-    def preview_rotation(self):
+    def _source_status(self, record):
+        # A local entrypoint is a recovery lead, never a claim of byte equality.
+        source = record.get("source")
+        if (record["origin"] != socket.gethostname() or not isinstance(source, str)
+                or not source.startswith("/") or len(source) > 4096):
+            return "unknown"
+        try:
+            path = absolute_path(source)
+            if path.is_relative_to(self.root) or self.root.is_relative_to(path):
+                return "unknown"
+            no_links(path)
+            if stat.S_ISDIR(path.lstat().st_mode):
+                path = path / record["snapshot"]["entrypoint"]
+                no_links(path)
+            return "present" if stat.S_ISREG(path.lstat().st_mode) else "unknown"
+        except FileNotFoundError:
+            return "missing"
+        except (OSError, ValueError):
+            return "unknown"
+
+    def _preview_html(self, report_id, name, expected):
+        buf = io.BytesIO()
+        if read_file(self.root / "public" / report_id / name, expected["bytes"], buf) != expected:
+            raise ValueError("report snapshot differs from its manifest")
+        return buf.getvalue().decode("utf-8-sig")
+
+    def preview_rotation(self, *, incoming_bytes=None, as_of=None):
         with self.locked(read_only=True, create=False) as exists:
             if not exists:
                 raise ValueError("this store is absent; first publish initializes an opted-in cache")
-            return self._activation_plan()
+            owner = read_json(self.marker)
+            if owner == OWNER:
+                if incoming_bytes is not None or as_of is not None:
+                    raise ValueError("incoming size and as-of time require an active report cache")
+                return self._activation_plan()
+            self._require_writer(owner)
+            current = timestamp()
+            try:
+                when = expiry_deadline(as_of) if as_of is not None else current
+            except ValueError as error:
+                raise ValueError("as-of time must be an ISO timestamp with a timezone offset") from error
+            if when < current:
+                raise ValueError("as-of time cannot precede the current inventory")
+            inventory = self.records()
+            if incoming_bytes is not None:
+                if type(incoming_bytes) is not int or not 0 <= incoming_bytes <= self.config.max_bundle_bytes:
+                    raise ValueError("incoming bytes must be an integer from zero through the bundle byte limit")
+                if len(inventory) >= MAX_IDENTITIES:
+                    raise ValueError("report metadata history is full; no new identity can be stored")
+            plan = self._rotation_plan(inventory, incoming_bytes=incoming_bytes, as_of=when)
+
+        # Immutable snapshot reads can take longer than planning. Let publishers
+        # and view receipts proceed, then reject a changed inventory or ranking.
+        records = {r["report_id"]: r for r in inventory}
+        victims = []
+        for row in plan["victims"]:
+            record = records[row["report_id"]]
+            victims.append({**row, "title": record["snapshot"]["title"], "project": record["snapshot"].get("project"),
+                            "eligible_at": rotation.eligible_at(record, self.config.max_report_age_days),
+                            "source_status": self._source_status(record)})
+        impact = rotation.impact(self.config.base_url, inventory, victims, self._preview_html)
+        if victims:
+            with self.locked(read_only=True, create=False) as exists:
+                if not exists or read_json(self.marker) != CACHE_OWNER:
+                    raise ValueError("report cache changed during preview; run cache-preview again")
+                self._require_writer(CACHE_OWNER)
+                latest = self.records()
+                if ({r["report_id"]: r for r in latest} != records or
+                        self._rotation_plan(latest, incoming_bytes=incoming_bytes,
+                                            as_of=when if as_of is not None else None) != plan):
+                    raise ValueError("report cache changed during preview; run cache-preview again")
+        return {**plan, "mode": "active", "as_of": when, "incoming_bytes": incoming_bytes,
+                "victims": victims, "impact": impact}
 
     def activate_rotation(self, expected_plan):
         identity(expected_plan)

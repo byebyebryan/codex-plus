@@ -1,6 +1,17 @@
-"""Pure retention and capacity planning for an opted-in report cache."""
+"""Retention planning and read-only link impact for an opted-in report cache."""
 
+from collections import Counter
 from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
+from urllib.parse import quote, unquote, urljoin, urlsplit
+
+
+MAX_PAGE_BYTES = 32 * 1024 * 1024
+MAX_SCAN_BYTES = 512 * 1024 * 1024
+MAX_PAGES = 10_000
+MAX_REFERENCES = 250_000
+MAX_PAIRS = 10_000
+MAX_URL_CHARS = 64 * 1024
 
 
 def eligible_at(record, max_age_days):
@@ -52,3 +63,162 @@ def plan(config, inventory, status, now, last_view, *, incoming_bytes=None):
         raise ValueError("report cache cannot fit within its hard limits; inspect doctor/repair")
     return {"victims": victims, "projected": {"reports": count, "bytes": size},
             "limits": {"reports": count_limit, "bytes": size_limit, "max_age_days": config.max_report_age_days}}
+
+
+class _References(HTMLParser):
+    """Collect static targets before resolving them against the first base href."""
+
+    def __init__(self, remaining):
+        super().__init__()
+        self.base = None
+        self.targets = []
+        self.remaining = remaining
+
+    def add(self, kind, value):
+        if not value or not value.strip() or value.lstrip().startswith("#"):
+            return
+        if value.lstrip()[:5].lower() == "data:":
+            return
+        if len(value) > MAX_URL_CHARS:
+            raise _Limit("url")
+        if self.remaining <= 0:
+            raise _Limit("references")
+        self.remaining -= 1
+        self.targets.append((kind, value.strip()))
+
+    def handle_starttag(self, tag, attrs):
+        fields = dict(attrs)
+        if tag == "base" and self.base is None and fields.get("href") is not None:
+            if len(fields["href"]) > MAX_URL_CHARS:
+                raise _Limit("url")
+            self.base = fields["href"]
+        if tag in ("a", "area"):
+            self.add("link", fields.get("href"))
+        if tag in ("img", "script", "source", "video", "audio", "iframe", "embed", "frame", "input"):
+            self.add("resource", fields.get("src"))
+        if tag == "video":
+            self.add("resource", fields.get("poster"))
+        if tag == "object":
+            self.add("resource", fields.get("data"))
+        if tag == "link" and {"stylesheet", "icon", "preload"}.intersection(
+                (fields.get("rel") or "").lower().split()):
+            self.add("resource", fields.get("href"))
+
+
+class _Limit(Exception):
+    pass
+
+
+def _origin(url):
+    return url.scheme, url.hostname, url.port if url.port is not None else (443 if url.scheme == "https" else 80)
+
+
+def _target(home, base, href, reports):
+    # Resolve URLs only into known manifest members. Never turn a link into
+    # a filesystem path or use it to initiate an HTTP request.
+    try:
+        url = urlsplit(urljoin(base, href))
+        if url.username is not None or _origin(url) != _origin(home):
+            return None
+        prefix = unquote(home.path, errors="strict")
+        path = unquote(url.path, errors="strict")
+    except ValueError:
+        return None
+    if not path.startswith(prefix):
+        return None
+    key, _, name = path[len(prefix):].partition("/")
+    if key not in reports:
+        return None
+    files = reports[key]["snapshot"]["files"]
+    if name in files:
+        return key, name
+    directory = name.rstrip("/") + "/" if name else ""
+    for index in ("index.html", "index.htm"):
+        if directory + index in files:
+            return key, directory + index
+    return None
+
+
+class StaticLinks:
+    """Bounded walk from snapshot entrypoints through local HTML members."""
+
+    def __init__(self, base_url, inventory, read_html):
+        self.base_url = base_url
+        self.home = urlsplit(base_url) if base_url else None
+        self.reports = {r["report_id"]: r for r in inventory if r["state"] == "published"}
+        self.read_html = read_html
+        self.gaps = Counter()
+        self.pages = self.size = 0
+        self.remaining = MAX_REFERENCES
+
+    def _page(self, key, name, file):
+        if self.pages >= MAX_PAGES:
+            raise _Limit("pages")
+        self.pages += 1
+        if file["bytes"] > MAX_PAGE_BYTES:
+            self.gaps["large_page"] += 1
+            return
+        if self.size + file["bytes"] > MAX_SCAN_BYTES:
+            raise _Limit("bytes")
+        self.size += file["bytes"]
+        parser = _References(self.remaining)
+        try:
+            parser.feed(self.read_html(key, name, file))
+            parser.close()
+            location = self.base_url + key + "/" + quote(name)
+            base = urljoin(location, parser.base or "")
+        except (OSError, ValueError, AssertionError, RecursionError):
+            self.gaps["unreadable_page"] += 1
+            return
+        finally:
+            self.remaining = parser.remaining
+        for kind, href in parser.targets:
+            resolved = _target(self.home, base, href, self.reports)
+            if resolved:
+                yield kind, *resolved
+
+    def references(self, key):
+        snapshot = self.reports[key]["snapshot"]
+        pending = [snapshot["entrypoint"]]
+        seen = set(pending)
+        while pending:
+            name = pending.pop()
+            for kind, target, path in self._page(key, name, snapshot["files"][name]):
+                if target != key:
+                    yield target, name, kind
+                elif path.lower().endswith((".html", ".htm")) and path not in seen:
+                    seen.add(path)
+                    pending.append(path)
+
+
+def impact(base_url, inventory, victims, read_html):
+    """Find one example per surviving report and outgoing snapshot pair."""
+    scan = StaticLinks(base_url, inventory, read_html)
+    outgoing = {row["report_id"]: row for row in victims}
+    for row in victims:
+        row["referenced_by"] = []
+    affected = pairs = 0
+    if outgoing and not base_url:
+        scan.gaps["no_base_url"] += 1
+    elif outgoing:
+        try:
+            for key in sorted(scan.reports.keys() - outgoing.keys()):
+                found = set()
+                for target, name, kind in scan.references(key):
+                    if target not in outgoing or target in found:
+                        continue
+                    if pairs >= MAX_PAIRS:
+                        raise _Limit("pairs")
+                    outgoing[target]["referenced_by"].append({
+                        "report_id": key, "title": scan.reports[key]["snapshot"]["title"],
+                        "page": name, "kind": kind,
+                    })
+                    if not found:
+                        affected += 1
+                    found.add(target)
+                    pairs += 1
+        except _Limit as limit:
+            scan.gaps[str(limit) + "_limit"] += 1
+    return {"state": "partial" if scan.gaps else "complete", "gaps": dict(scan.gaps),
+            "affected_reports": affected, "affected_pairs": pairs,
+            "pages_examined": scan.pages, "bytes_considered": scan.size}
