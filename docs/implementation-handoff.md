@@ -12,9 +12,11 @@ does not change the cache. Neither operation adds an MCP tool.
 The monitoring archive's [delivery audit](routing-diagnostics.md#retrospective-report-delivery-audit)
 ignores explicit async messages when identifying the first final answer.
 The native item and transcript checks share the same rule. Existing turn
-identity, timing and URL checks still apply. The [release receipt](reliability-packaging-results.md#preview40-report-preview-export-and-delivery-audit)
-covers the published archives, offline browsers and rollback checks. See the
-[managed selection](runtime-distribution.md#current-managed-state) separately.
+identity, timing and URL checks still apply. The [release and deployment receipt](reliability-packaging-results.md#preview40-report-preview-export-and-delivery-audit)
+covers the public archives, rollback checks and Starship's monitoring and
+reporting upgrade. Its [selected packages](runtime-distribution.md#current-managed-state)
+passed fresh MCP checks while the preview.39 report server kept running.
+Workers stayed on preview.38.
 
 **Preview.39 · 2026-12-30 UTC.** The [report library](html-report-usage.md#find-and-share-earlier-reports)
 opens with recent work across projects. Its project directory, title search
@@ -24,8 +26,8 @@ intact. The [qualification notes](html-report-results.md#library-navigation)
 cover browser behavior and an older writer connected across a server upgrade.
 The [release and deployment receipt](reliability-packaging-results.md#preview39-report-library-navigation)
 records Starship's reporting upgrade and the rollback check. Workers and
-monitoring remain on preview.38. Check the selected package, running server
-and connected clients independently when assessing adoption.
+monitoring stayed on preview.38 at that point. Check the selected package,
+running server and connected clients independently when assessing adoption.
 
 **Preview.38 · 2026-12-29 UTC.** The
 [Persistent mode proposal](codex-plus-plan.md#proposal-for-persistent-mode-and-background-follow-up)

@@ -161,11 +161,12 @@ separate homes and daemons; native `--profile` alone does not separate state.
 See [multiple environments](docs/environments.md) for portable defaults and the
 existing explicit Snap paths.
 
-Managed configuration selects **v0.1.0-preview.38** for workers and monitoring.
-Starship selects **preview.39** for [reporting](docs/runtime-distribution.md#current-managed-state).
-The [deployment receipt](docs/reliability-packaging-results.md#preview39-report-library-navigation)
-covers the report server and fresh MCP clients. Snap and Carbon kept their
-existing selections.
+Managed configuration selects **v0.1.0-preview.38** for workers.
+Starship selects **v0.1.0-preview.40** for monitoring and reporting.
+The [deployment receipt](docs/reliability-packaging-results.md#preview40-report-preview-export-and-delivery-audit)
+records the package checks and fresh MCP connections. The running report
+server stayed on preview.39. See the [managed selections](docs/runtime-distribution.md#current-managed-state)
+for the scope of this rollout.
 
 New private studies record versions per episode. An explicit policy update
 lets an existing study continue across model upgrades with its history and

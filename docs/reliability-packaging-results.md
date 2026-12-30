@@ -29,9 +29,25 @@ An async-only turn, an earlier ordinary final with different links, a failed
 receipt and a late receipt earned no credit in the corresponding fixtures.
 
 Isolated installs upgraded to preview.40, rolled back and selected preview.40
-again with reporting preview.39 and monitoring previews .38 and .39. The
-[managed selection](runtime-distribution.md#current-managed-state) is tracked
-separately from these package checks.
+again with reporting preview.39 and monitoring previews .38 and .39.
+
+On 2026-12-30 UTC, Starship staged the two [managed packages](runtime-distribution.md#current-managed-state)
+through chezmoi before switching either selector. The contents and modes of
+all 44 monitoring files and 27 reporting files matched the published archives.
+Fresh MCP connections reported preview.40 with 17 monitoring tools and
+four reporting tools. The installed audit passed the same ten cases.
+An export from the installed CLI passed the offline browser checks using
+an isolated library.
+
+The preview.39 HTTP server kept running with cache tracking enabled.
+The catalog, redirects, missing-page navigation and sampled entrypoints
+passed HTTP checks. Every snapshot present at the switch kept its identity,
+URL and file digests. The installed CLI previewed current and future cache
+rotation without changing the library.
+
+Starship retained preview.38 monitoring and preview.39 reporting for rollback.
+Workers stayed on preview.38. The native Codex owners kept running.
+The rollout left Snap and Carbon unchanged.
 
 ## Preview.39 report library navigation
 

@@ -83,21 +83,20 @@ long-operation acceptance remain separate from local fixture results.
 
 ## Current managed state
 
-Managed source selects workers and monitoring **preview.38** from `a8a9803`.
-Starship selects reporting **preview.39** from `0852add`. Snap and Carbon
-retain the preview.30 reporting selection. The doctor reports `mixed` when
-components have different versions. Check each manifest and revision
-against its intended selection.
+Managed source selects workers **preview.38** from `a8a9803`.
+Starship selects monitoring and reporting **preview.40** from `58a4717`.
+The monitoring pin is shared. Only Starship applied the change. Snap and
+Carbon retain their preview.30 reporting selection.
 
-On 2026-12-30 UTC, Starship verified all three installed manifests. Its
-report server ran preview.39 and a fresh MCP connection exposed four
-report tools. An existing connection still reported preview.33. Clients
-load the new package on normal reconnect. The deployment changed only
-Starship reporting.
+On 2026-12-30 UTC, Starship verified all three installed manifests. The
+doctor reports `mixed` because workers stayed on their earlier release.
+Fresh MCP connections reported preview.40 with 17 monitoring tools and four
+report tools. Existing clients pick up the selected version on reconnect.
+The running report server stayed on preview.39 with cache tracking enabled.
 
-See the [reporting receipt](reliability-packaging-results.md#preview39-report-library-navigation),
-the [worker and monitoring receipt](reliability-packaging-results.md#preview38-persistent-mode-and-watch-completion)
-and the [worker model guide](workers.md#model-versions). Managed apply projects
+See the [monitoring and reporting receipt](reliability-packaging-results.md#preview40-report-preview-export-and-delivery-audit),
+the [worker receipt](reliability-packaging-results.md#preview38-persistent-mode-and-watch-completion)
+and the [worker model guide](workers.md#model-versions). Managed apply uses the
 reviewed selections. A separately requested refresh can resolve newer
 account-specific candidates through the same owner.
 

@@ -184,8 +184,13 @@ CURRENT_RELEASE_CLAIMS = {
         "docs/architecture.md": (r"(?:and Carbon select|Managed source select(?:s|ed)) (preview\.\d+)\s+artifacts",),
         "docs/runtime-distribution.md": (
             r"(?:Snap, Starship and Carbon|Managed source) select(?:s|ed)? "
-            r"workers(?: and monitoring|, monitoring and reporting) \*\*([^*]+)\*\*",
+            r"workers(?: and monitoring|, monitoring and reporting)? \*\*([^*]+)\*\*",
         ),
+    },
+    "Starship": {
+        "README.md": (r"Starship selects \*\*v([^*]+)\*\* for monitoring and reporting",),
+        "docs/architecture.md": (r"Starship selects (preview\.\d+) for monitoring and reporting",),
+        "docs/runtime-distribution.md": (r"Starship selects monitoring and reporting \*\*([^*]+)\*\*",),
     },
 }
 STYLE = """

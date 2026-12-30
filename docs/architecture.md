@@ -59,10 +59,11 @@ An observation supplies data, not permission to repair a workload or start a tas
 Codex Plus `v0.1.0-preview.40` unifies workers, monitoring and reporting under one
 version, source commit and release. Optional archives retain each component's
 dependencies and configuration. Managed source selects preview.38 artifacts
-for workers and monitoring. Starship [selects preview.39 for reporting](runtime-distribution.md#current-managed-state).
-The [deployment receipt](reliability-packaging-results.md#preview39-report-library-navigation)
-covers the report server, library and publisher. Snap's default and Work
-environments retain separate native homes.
+for workers. Starship selects preview.40 for monitoring and reporting.
+The [deployment receipt](reliability-packaging-results.md#preview40-report-preview-export-and-delivery-audit)
+shows how the [selected packages](runtime-distribution.md#current-managed-state)
+and the running server can differ. Snap's default and Work environments
+retain separate native homes.
 
 Changing the selected release updates the files available to the next process.
 An existing MCP connection picks up the change on its normal reconnect. The

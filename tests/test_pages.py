@@ -22,22 +22,27 @@ THEME = pages.site_theme(THEMED_LANDING)
 
 class PagesTests(unittest.TestCase):
     def release_fixture(self, directory, *, source='0.1.0-preview.12',
-                        published='0.1.0-preview.12', managed='0.1.0-preview.12'):
+                        published='0.1.0-preview.12', managed='0.1.0-preview.12', starship=None):
         root = Path(directory)
         published_short = published.split('-', 1)[-1]
         managed_short = managed.split('-', 1)[-1]
+        starship = starship or managed
+        starship_short = starship.split('-', 1)[-1]
         files = {
             'README.md': (f'## Current status\n\n**v{published}** includes released features.\n\n'
-                          f'Snap, Starship and Carbon select **v{managed}** for all components.\n'),
+                          f'Snap, Starship and Carbon select **v{managed}** for workers.\n'
+                          f'Starship selects **v{starship}** for monitoring and reporting.\n'),
             'docs/getting-started.md': f'**v{published}** supplies the released workflows.\n',
             'docs/architecture.md': (f'Codex Plus `v{published}` unifies components.\n'
-                                     f'Snap, Starship and Carbon select {managed_short} artifacts.\n'),
+                                     f'Snap, Starship and Carbon select {managed_short} artifacts for workers.\n'
+                                     f'Starship selects {starship_short} for monitoring and reporting.\n'),
             'docs/runtime-distribution.md': (
                 f'[v{published}](https://github.com/byebyebryan/codex-plus/releases/tag/v{published})\n\n'
                 f'| Workers | `codex-plus-workers-{published}.tar.gz` |\n'
                 f'| Monitoring | `codex-plus-runtime-{published}.tar.gz` |\n'
                 f'| Reporting | `codex-plus-report-{published}.tar.gz` |\n\n'
-                f'Snap, Starship and Carbon select workers, monitoring and reporting **{managed_short}**.\n'),
+                f'Snap, Starship and Carbon select workers **{managed_short}**.\n'
+                f'Starship selects monitoring and reporting **{starship_short}**.\n'),
             'docs/presentation/index.html': f'Codex Plus {published_short}.\n',
             'docs/workers.md': ('$luna-task $luna-goal-loop $adaptive-task $adaptive-goal-loop '
                                 '$sol-task $astra-task $terra-task skills/html-report\n\n'
@@ -52,7 +57,7 @@ class PagesTests(unittest.TestCase):
         return root
 
     def test_current_guide_claims_match_their_documented_anchors(self):
-        self.assertEqual(pages.validate_current_guides(), 12)
+        self.assertEqual(pages.validate_current_guides(), 15)
 
     def test_presentation_pages_keep_overview_and_walkthrough_canonical_routes(self):
         self.assertEqual(pages.PRESENTATION_PAGES, {
@@ -112,13 +117,13 @@ class PagesTests(unittest.TestCase):
         for source, published, managed in cases:
             with self.subTest(source=source, published=published, managed=managed), tempfile.TemporaryDirectory() as directory:
                 root = self.release_fixture(directory, source=source, published=published, managed=managed)
-                self.assertEqual(pages.validate_current_guides(root), 12)
+                self.assertEqual(pages.validate_current_guides(root), 15)
 
     def test_guide_consistency_does_not_require_a_source_version_module(self):
         with tempfile.TemporaryDirectory() as directory:
             root = self.release_fixture(directory)
             (root / 'codex_plus/__init__.py').unlink()
-            self.assertEqual(pages.validate_current_guides(root), 12)
+            self.assertEqual(pages.validate_current_guides(root), 15)
 
     def test_worker_installation_requires_the_canonical_release_selector(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -161,14 +166,14 @@ class PagesTests(unittest.TestCase):
             note = ('\nFor preview.18 installs, use the [release selector]'
                     '(manage-agent.md#resolve-and-verify-one-published-release).\n')
             path.write_text(path.read_text() + note)
-            self.assertEqual(pages.validate_current_guides(root), 12)
+            self.assertEqual(pages.validate_current_guides(root), 15)
 
     def test_worker_installation_pin_check_ignores_historical_release_notes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = self.release_fixture(directory)
             path = root / 'docs/workers.md'
             path.write_text(path.read_text() + '\n## Historical release notes\nUsed the preview.18 worker release archive.\n')
-            self.assertEqual(pages.validate_current_guides(root), 12)
+            self.assertEqual(pages.validate_current_guides(root), 15)
 
     def test_stale_setup_claim_is_rejected_without_rejecting_historical_features(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -211,14 +216,29 @@ class PagesTests(unittest.TestCase):
             root = self.release_fixture(directory, published='0.1.0-preview.14',
                                         managed='0.1.0-preview.13')
             path = root / 'docs/runtime-distribution.md'
-            combined = 'Snap, Starship and Carbon select workers, monitoring and reporting **preview.13**.'
+            combined = 'Snap, Starship and Carbon select workers **preview.13**.'
             split = ('Managed source selects workers and monitoring **preview.13**.\n'
-                     'Reporting remains on **preview.12**.')
+                     'Reporting on Carbon remains on **preview.12**.')
             path.write_text(path.read_text().replace(combined, split))
-            self.assertEqual(pages.validate_current_guides(root), 12)
+            self.assertEqual(pages.validate_current_guides(root), 15)
             path.write_text(path.read_text().replace('**preview.13**', '**preview.12**'))
             with self.assertRaisesRegex(ValueError, 'inconsistent managed release claim'):
                 pages.validate_current_guides(root)
+
+    def test_starship_monitoring_and_reporting_can_advance_independently_of_workers(self):
+        for guide in ('docs/architecture.md', 'docs/runtime-distribution.md'):
+            with self.subTest(guide=guide), tempfile.TemporaryDirectory() as directory:
+                root = self.release_fixture(directory, published='0.1.0-preview.15',
+                                            managed='0.1.0-preview.12', starship='0.1.0-preview.14')
+                self.assertEqual(pages.validate_current_guides(root), 15)
+                path = root / guide
+                original = path.read_text()
+                path.write_text(original.replace('preview.14', 'preview.12'))
+                with self.assertRaisesRegex(ValueError, 'inconsistent Starship release claim'):
+                    pages.validate_current_guides(root)
+                path.write_text(original.replace('Starship selects', 'Starship uses'))
+                with self.assertRaisesRegex(ValueError, 'Starship release claim missing'):
+                    pages.validate_current_guides(root)
 
     def test_managed_source_selection_can_report_a_partial_fleet_rollout(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -233,7 +253,7 @@ class PagesTests(unittest.TestCase):
                 path = root / name
                 path.write_text(path.read_text().replace(old, new) +
                     '\nVerified host receipts: Snap/Starship preview.19; Carbon offline, last verified preview.18.\n')
-            self.assertEqual(pages.validate_current_guides(root), 12)
+            self.assertEqual(pages.validate_current_guides(root), 15)
             path = root / 'docs/runtime-distribution.md'
             path.write_text(path.read_text().replace('**preview.19**', '**preview.18**'))
             with self.assertRaisesRegex(ValueError, 'inconsistent managed release claim'):
@@ -242,7 +262,8 @@ class PagesTests(unittest.TestCase):
     def test_missing_duplicate_and_malformed_anchors_are_rejected(self):
         anchors = {
             'published': '**v0.1.0-preview.12** includes released features.',
-            'managed': 'Snap, Starship and Carbon select **v0.1.0-preview.12** for all components.',
+            'managed': 'Snap, Starship and Carbon select **v0.1.0-preview.12** for workers.',
+            'Starship': 'Starship selects **v0.1.0-preview.12** for monitoring and reporting.',
         }
         for domain, anchor in anchors.items():
             replacements = {
