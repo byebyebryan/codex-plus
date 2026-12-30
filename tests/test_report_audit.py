@@ -204,6 +204,71 @@ class ReportAuditTests(unittest.TestCase):
     def observed(self):
         return audit(self.home, START, STOP, self.policies, origins=["codex-tui"])
 
+    def test_only_explicitly_async_native_messages_can_precede_the_first_final(self):
+        # The native projection can contain an interim question or update at
+        # an ordinal where the transcript has no assistant final.
+        interim = {"type": "agentMessage", "phase": "final_answer", "text": "Ready to proceed?"}
+        cases = [
+            ({"delivery": "async"}, True),
+            ({"delivery": "async", "questions": [{"title": "Which chart?"}]}, True),
+            ({"phase": "commentary"}, True),
+            ({}, False),
+            ({"delivery": None}, False),
+            ({"delivery": "unknown"}, False),
+        ]
+        rows = []
+        for index, (attributes, _) in enumerate(cases, 1):
+            offset = index * 10
+            tools = [event("event_msg", {"type": "token_count"}, offset + step) for step in (2, 3)]
+            rows.append((result_turn(index, offset, final=LINK, tools=tools),
+                         {2: {**interim, **attributes}, 3: mcp_item()}, LINK))
+        self.native_fixture(rows)
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("UPDATE threads SET updated_at=?", (int(STOP.timestamp()),))
+        for index, (attributes, expected) in enumerate(cases, 1):
+            with self.subTest(attributes=attributes):
+                start = START + timedelta(seconds=index * 10)
+                result = audit(self.home, start, start + timedelta(seconds=9),
+                               self.policies, origins=["codex-tui"])
+                outcome = "aligned" if expected else "first_final_links_mismatch"
+                self.assertEqual(result["reconciliation"]["turns_by_history_outcome"], {outcome: 1})
+                self.assertEqual(result["turns_by_delivery"].get("verified_created", 0), int(expected))
+
+    def test_async_selection_preserves_missing_finals_and_receipt_checks(self):
+        tools = [event("event_msg", {"type": "token_count"}, n) for n in (12, 13)]
+        interim = {"type": "agentMessage", "phase": "final_answer", "text": LINK, "delivery": "async"}
+        history = self.native_fixture([(result_turn(1, 10, final=LINK, tools=tools),
+                                        {2: interim, 3: mcp_item()}, LINK)])
+        original = history.read_bytes()
+        for sql, outcome in [
+            ("DELETE FROM thread_items WHERE rollout_ordinal=4", "first_final_unknown"),
+            ("UPDATE thread_items SET updated_at_ordinal=4 WHERE rollout_ordinal=3", "aligned"),
+            ("UPDATE thread_items SET item_json=replace(item_json,'verified','failed') "
+             "WHERE rollout_ordinal=3", "aligned"),
+        ]:
+            with self.subTest(sql=sql):
+                history.write_bytes(original)
+                with closing(sqlite3.connect(history)) as db, db:
+                    db.execute(sql)
+                result = self.observed()
+                self.assertEqual(result["reconciliation"]["turns_by_history_outcome"], {outcome: 1})
+                self.assertNotIn("verified_created", result["turns_by_delivery"])
+
+    def test_explicit_async_transcript_message_does_not_close_the_receipt_window(self):
+        interim = final_answer(turn_id(1), "A progress update.", 12)
+        interim["payload"]["delivery"] = "async"
+        self.add_thread(ROOT, result_turn(1, 10, final=LINK, tools=[interim, *publication(turn_id(1), 13)]))
+        self.assertEqual(self.observed()["turns_by_delivery"], {"verified_created": 1})
+
+    def test_async_only_transcript_cannot_supply_a_delivery_link(self):
+        rows = result_turn(1, 10, final=LINK, tools=publication(turn_id(1), 13))
+        rows[-2]["payload"]["delivery"] = "async"
+        self.add_thread(ROOT, rows)
+        observed = self.observed()
+        self.assertIn("first_final_unknown", observed["turns_by_delivery"])
+        self.assertNotIn("verified_created", observed["turns_by_delivery"])
+        self.assertEqual(observed["reconciliation"]["linked_turns"], 0)
+
     def test_native_alignment_exact_links_overlap_multiple_finals_and_prior_thread_scope(self):
         old = result_turn(1, 10, final=LINK, tools=publication(turn_id(1), 13))
         old.insert(-1, final_answer(turn_id(1), "Another final.", 16))

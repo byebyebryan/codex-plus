@@ -21,7 +21,7 @@ from .report_delivery import (
 from .context import resolve
 from .report_history import NativeHistory, open_history
 from .report_audit_source import (
-    _aligned_content, _connect, _final_text, _home_and_database, _iso, _parse_time,
+    _aligned_content, _connect, _final_text, _home_and_database, _is_final_answer, _iso, _parse_time,
     _record_turn_id, _row_path, _uuid,
 )
 
@@ -269,7 +269,7 @@ class ThreadProjection:
             role = payload.get("role")
             if role in ("user", "developer") and turn:
                 self.typed_message(payload, turn)
-            if role == "assistant" and payload.get("phase") == "final_answer" and turn:
+            if role == "assistant" and _is_final_answer(payload) and turn:
                 if not turn.final_count:
                     turn.first_final = _final_text(payload)
                     turn.final_instant = instant

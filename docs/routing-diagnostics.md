@@ -64,14 +64,14 @@ work are separate observations. Missing attribution leaves use unresolved.
 
 ### Daily status and private receipt explanations
 
-The source preview adds two read-only views to the daily-work audit. Use the
-checkout command until those views are available in your installed runtime.
+Preview.37 and later include two read-only views in the monitoring archive.
+For a source checkout, use `scripts/codex-plus-diagnostics` instead.
 
 ```sh
-scripts/codex-plus-diagnostics audit status --directory "$audit_directory"
-scripts/codex-plus-diagnostics audit status --directory "$audit_directory" --format json
-scripts/codex-plus-diagnostics audit explain --directory "$audit_directory"
-scripts/codex-plus-diagnostics audit explain --directory "$audit_directory" "$receipt_key"
+codex-plus-diagnostics audit status --directory "$audit_directory"
+codex-plus-diagnostics audit status --directory "$audit_directory" --format json
+codex-plus-diagnostics audit explain --directory "$audit_directory"
+codex-plus-diagnostics audit explain --directory "$audit_directory" "$receipt_key"
 ```
 
 The status view reads the saved aggregate. It shows recorded watch and peer
@@ -119,6 +119,12 @@ The output contains aggregate counts without prompts, URLs or native IDs.
 Save it with the selected window for offline comparison. The receipt
 describes publisher delivery at the time. Browser clicks and current HTTP
 availability require their own observations.
+
+In the source checkout, the audit skips interim messages explicitly marked
+`delivery=async` when selecting the first final answer in both the transcript
+and native history. An async-only turn has no confirmed final answer. Missing
+or unfamiliar delivery fields keep the original first-final rule. A later
+answer cannot replace an earlier ordinary final to earn delivery credit.
 
 ## Astra-primary daily study
 

@@ -10,7 +10,7 @@ import sqlite3
 import stat
 
 from .report_delivery import classify_link, conflicting_receipts, readable_links, verified_receipt, web_parts
-from .report_audit_source import _connect
+from .report_audit_source import _connect, _is_final_answer
 
 
 MIB = 1024 * 1024
@@ -235,7 +235,7 @@ class NativeHistory:
                     raise InvalidEvidence("item_mismatch")
                 previous = ordinal
                 if kind == "agentMessage":
-                    if item.get("phase") == "final_answer" and first_final is None:
+                    if first_final is None and _is_final_answer(item):
                         if not isinstance(item.get("text"), str):
                             raise InvalidEvidence("malformed")
                         first_final = (ordinal, updated, created, started, completed, item["text"])

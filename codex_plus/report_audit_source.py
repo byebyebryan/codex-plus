@@ -39,6 +39,12 @@ def _uuid(value):
     return value
 
 
+def _is_final_answer(message):
+    # Interim updates and questions can carry the final_answer phase. Only
+    # explicit async delivery identifies them without changing legacy reads.
+    return message.get("phase") == "final_answer" and message.get("delivery") != "async"
+
+
 def _final_text(payload):
     content = payload.get("content")
     if not isinstance(content, list):
