@@ -98,13 +98,14 @@ the components fit together.
 
 ## Released and source features
 
-**v0.1.0-preview.38** supplies the released workflows shown in these guides.
+**v0.1.0-preview.39** supplies the released workflows shown in these guides.
 The three archives share a version and source commit. You can upgrade the
 components separately. Existing MCP connections pick up the selected archive
 on reconnect. [Release verification](runtime-distribution.md#one-codex-plus-release).
 
 | Available in | What to expect |
 | --- | --- |
+| Added in preview.39 | Browse [recent reports and project views](html-report-usage.md#find-and-share-earlier-reports), bookmark filtered pages and link back from a new report before publication. |
 | Changed in preview.38 | [Watches and reminders](daily-use.md) account for active turns and missed reminders. [Named loops](workers.md#persistent-mode-and-native-goals) check for existing goals before handing off work. Short commands can finish during a stop request without interrupting other watches. |
 | Added in preview.37 | [Daily audit status and receipt explanations](routing-diagnostics.md#daily-status-and-private-receipt-explanations) show offline evidence and a native direct-worker census. |
 | Added in preview.36 | The [report delivery audit](routing-diagnostics.md#retrospective-report-delivery-audit) reconciles first-answer links with native publisher receipts. |

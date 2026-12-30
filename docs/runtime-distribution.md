@@ -17,11 +17,11 @@ production use and everyday interaction still need field evidence.
 
 ## One Codex Plus release
 
-[v0.1.0-preview.38](https://github.com/byebyebryan/codex-plus/releases/tag/v0.1.0-preview.38)
-updates [monitoring guidance](daily-use.md) and the
-[two named goal loops](workers.md#persistent-mode-and-native-goals) for
-Persistent mode. The coordinator also checks the recorded exit of a short
-command that finishes while a stop request is in flight.
+[v0.1.0-preview.39](https://github.com/byebyebryan/codex-plus/releases/tag/v0.1.0-preview.39)
+adds a [cross-project library](html-report-usage.md#find-and-share-earlier-reports)
+to the reporting component. The report skill and MCP instructions explain
+how to link a new report back to its project. Restart the owned report server
+to load the new routes. Its startup rebuilds the catalog.
 
 Workers, monitoring and reporting share one version, source commit, tag and
 release. You can install each archive separately. Each component keeps its
@@ -31,9 +31,9 @@ The single release contains three archives, `release.json` and `SHA256SUMS`:
 
 | Component | Archive |
 | --- | --- |
-| Workers | `codex-plus-workers-0.1.0-preview.38.tar.gz` |
-| Monitoring | `codex-plus-runtime-0.1.0-preview.38.tar.gz` |
-| Reporting | `codex-plus-report-0.1.0-preview.38.tar.gz` |
+| Workers | `codex-plus-workers-0.1.0-preview.39.tar.gz` |
+| Monitoring | `codex-plus-runtime-0.1.0-preview.39.tar.gz` |
+| Reporting | `codex-plus-report-0.1.0-preview.39.tar.gz` |
 
 `codex_plus/__init__.py` owns the source and built-artifact version. Both MCP
 adapters, report plugin manifests and all component manifests use it. The worker archive retains
@@ -82,17 +82,19 @@ long-operation acceptance remain separate from local fixture results.
 ## Current managed state
 
 Managed source selects workers and monitoring **preview.38** from `a8a9803`.
-Reporting remains on **preview.33** from `fef7c20`. The doctor reports
-`mixed` for this combination. Check each component's manifest and revision
-to verify the selection.
+Starship selects reporting **preview.39** from `0852add`. Snap and Carbon
+retain the preview.30 reporting selection. The doctor reports `mixed` when
+components have different versions. Check each manifest and revision
+against its intended selection.
 
-On 2026-12-29 UTC, Starship verified all three installed manifests. Fresh
-processes exposed 17 monitoring tools and four reporting tools. Existing
-connections pick up new code on their next normal reconnect. This rollout
-left Snap and Carbon untouched. The [earlier coordinated rollout](reliability-packaging-results.md#preview30-worker-workflow-fixes)
-records their historical status.
+On 2026-12-30 UTC, Starship verified all three installed manifests. Its
+report server ran preview.39 and a fresh MCP connection exposed four
+report tools. An existing connection still reported preview.33. Clients
+load the new package on normal reconnect. The deployment changed only
+Starship reporting.
 
-See the [delivery receipt](reliability-packaging-results.md#preview38-persistent-mode-and-watch-completion)
+See the [reporting receipt](reliability-packaging-results.md#preview39-report-library-navigation),
+the [worker and monitoring receipt](reliability-packaging-results.md#preview38-persistent-mode-and-watch-completion)
 and the [worker model guide](workers.md#model-versions). Managed apply projects
 reviewed selections. A separately requested refresh can resolve newer
 account-specific candidates through the same owner.

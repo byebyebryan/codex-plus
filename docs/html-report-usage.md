@@ -206,11 +206,17 @@ digest changed. The four report MCP tools stay the same; when the
 selected config enables cache rotation, `report_publish` is marked destructive.
 MCP has no cache lifecycle tools.
 
-For rollback, prepare a compatible config that points to the same `data_root`,
-omits both cache-specific keys (`cache_rotation_enabled` and
-`max_report_age_days`) and restores the intended legacy quotas (normally 5 GiB
-and 1,000 reports). Omitting those keys lets the previous report CLI read the
-config after rollback. Use it with the preview.33 deactivation command:
+**Rolling back from preview.39 to preview.33** keeps the same active cache.
+Preserve the configuration and store marker. Verify the previous archive,
+select it together with its matching skill, restart the owned server and
+check the catalog and a direct snapshot link. The earlier package restores
+its own catalog layout.
+
+**Returning to a publisher without cache support** requires deactivation.
+Prepare a config that points to the same `data_root`, omits both cache-specific
+keys (`cache_rotation_enabled` and `max_report_age_days`) and restores the
+intended legacy quotas (normally 5 GiB and 1,000 reports). Use the
+cache-capable CLI with that config before switching to the legacy publisher.
 
 ```sh
 codex-plus-report --config /absolute/report-legacy.toml cache-deactivate

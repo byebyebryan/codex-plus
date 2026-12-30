@@ -1,5 +1,38 @@
 # Everyday reliability and native packaging results
 
+## Preview.39 report library navigation
+
+[Release v0.1.0-preview.39](https://github.com/byebyebryan/codex-plus/releases/tag/v0.1.0-preview.39)
+ships from [`0852add`](https://github.com/byebyebryan/codex-plus/commit/0852add3a79933fdf408fc21f0cf6116b9f550e1).
+The [library](html-report-usage.md#find-and-share-earlier-reports) opens
+with the latest reports across projects. List responses include links before
+the first publication. Authors can include them in the report itself.
+
+The release commit passed 728 tests on Python 3.11 and 3.14. Three builds
+produced identical files. The five public downloads matched the local
+build and the digests in the release metadata. The [browser fixture](html-report-results.md#library-navigation)
+covers filtered history, sorting, pagination and browsing without JavaScript.
+
+On 2026-12-30 UTC, Starship upgraded reporting from preview.33 to
+preview.39 through chezmoi. The contents and modes of all 27 files matched
+the public archive. The installed skill matched the portable copy with
+the managed command prefix. The owned server restarted
+with cache tracking enabled. A fresh MCP client reported preview.39 and
+exposed four tools. An existing client still reported preview.33. Normal
+reconnection loads the selected package.
+
+Chromium and Firefox verified the live report links in publication order
+and reached the same inventory without JavaScript. Both restored a filtered
+page after visiting a report and followed the library link from a 404.
+A second host retrieved the same catalog and sample entrypoint bytes.
+The before and after checks verified every stored file against its manifest
+and found the same report identities, links and contents.
+
+An isolated home selected preview.33 again and returned to preview.39
+with the same active cache and test snapshot. Starship retained the earlier
+release for recovery. Its workers and monitoring stayed on preview.38. The
+native Codex owners remained running. Snap and Carbon received no changes.
+
 ## Preview.38 Persistent mode and watch completion
 
 [Release v0.1.0-preview.38](https://github.com/byebyebryan/codex-plus/releases/tag/v0.1.0-preview.38)

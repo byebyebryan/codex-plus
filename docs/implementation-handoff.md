@@ -1,14 +1,15 @@
 # Implementation handoff
 
-**Report navigation candidate · preview.39.** The [report library](html-report-usage.md#find-and-share-earlier-reports)
+**Preview.39 · 2026-12-30 UTC.** The [report library](html-report-usage.md#find-and-share-earlier-reports)
 opens with recent work across projects. Its project directory, title search
 and pagination use the existing catalog address. List responses provide return
 links before publication. The publisher leaves exports and stored snapshots
 intact. The [qualification notes](html-report-results.md#library-navigation)
 cover browser behavior and an older writer connected across a server upgrade.
-The reporting archive now contains the catalog stylesheet and script. Check
-the selected package, running server and connected clients independently
-when assessing adoption.
+The [release and deployment receipt](reliability-packaging-results.md#preview39-report-library-navigation)
+records Starship's reporting upgrade and the rollback check. Workers and
+monitoring remain on preview.38. Check the selected package, running server
+and connected clients independently when assessing adoption.
 
 **Preview.38 · 2026-12-29 UTC.** The
 [Persistent mode proposal](codex-plus-plan.md#proposal-for-persistent-mode-and-background-follow-up)
