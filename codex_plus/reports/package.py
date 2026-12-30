@@ -34,7 +34,8 @@ PREVIEW_EIGHT_FILES = (
 )
 PREVIEW_32_FILES = (*PREVIEW_EIGHT_FILES, 'codex_plus/doctor.py', 'scripts/codex-plus-doctor')
 PREVIEW_33_FILES = (*PREVIEW_32_FILES, 'codex_plus/reports/rotation.py')
-FILES = (*PREVIEW_33_FILES, 'codex_plus/reports/catalog.css', 'codex_plus/reports/catalog.js')
+PREVIEW_39_FILES = (*PREVIEW_33_FILES, 'codex_plus/reports/catalog.css', 'codex_plus/reports/catalog.js')
+FILES = PREVIEW_39_FILES
 COMPATIBILITY = {"os": "linux", "python": ">=3.11", "agent_owner": "not required",
                  "hosting": "configured static HTTP/HTTPS endpoint", "server_control": "optional tmux >=2.9"}
 MAX_FILE = 2 * 1024 * 1024
@@ -100,6 +101,8 @@ PREVIOUS_FILES = tuple(name for name in PREVIEW_EIGHT_FILES if name not in ('cod
 def version_files(version):
     if version == VERSION:
         return FILES
+    if version == '0.1.0-preview.39':
+        return PREVIEW_39_FILES
     if version in tuple('0.1.0-preview.' + str(number) for number in range(33, 39)):
         return PREVIEW_33_FILES
     if version in tuple('0.1.0-preview.' + str(number) for number in range(9, 33)): return PREVIEW_32_FILES

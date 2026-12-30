@@ -84,7 +84,7 @@ class ReportPackageTests(unittest.TestCase):
         for number in range(9, int(package.VERSION.rsplit('.', 1)[1])):
             version = '0.1.0-preview.' + str(number)
             inventory = (package.PREVIEW_32_FILES if number <= 32 else
-                         package.PREVIEW_33_FILES if number <= 38 else package.FILES)
+                         package.PREVIEW_33_FILES if number <= 38 else package.PREVIEW_39_FILES)
             self.content = {name: source_content[name] for name in inventory}
             self.content['codex_plus/__init__.py'] = ('VERSION = ' + repr(version) + '\n').encode()
             self.content.update(package.plugins(version))
