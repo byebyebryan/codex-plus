@@ -14,7 +14,9 @@ import re
 import shutil
 import socket
 import stat
+import tempfile
 import uuid
+import zipfile
 
 from . import catalog, rotation
 from .config import Config, absolute_path
@@ -29,6 +31,8 @@ MAX_IDENTITIES = 10000
 # the digest at this bound, never an in-memory read of untrusted index bytes.
 MAX_CATALOG = (MAX_IDENTITIES + 1) * 64 * 1024
 MAX_EXPIRY_BATCH = 200
+MAX_EXPORT_REPORTS = 32
+MAX_EXPORT_FILES = 10_000
 OWNER = {"schema": 1, "component": "codex-plus-report"}
 CACHE_OWNER = {**OWNER, "schema": 2}
 ACTIVATING_OWNER = {**CACHE_OWNER, "phase": "activating"}
@@ -1007,6 +1011,81 @@ class Store:
             if not exists:
                 raise ValueError("report store has no published reports")
             return self.receipt(self.record(identity(report_id)))
+
+    def _export_records(self, keys):
+        records = {}
+        for key in keys:
+            record = self.record(key)
+            if record["state"] != "published":
+                raise ValueError("only published snapshots can be exported")
+            records[key] = record
+        return records
+
+    def _write_export(self, target, records):
+        manifest = {"schema": 1, "reports": []}
+        with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("index.html", catalog.portable_index(records.values()))
+            for key, record in records.items():
+                snapshot = record["snapshot"]
+                # Keep the content-addressed manifest, never the authoring
+                # location, originating hostname or other private store fields.
+                changed = {}
+                manifest["reports"].append({"report_id": key, "snapshot": snapshot, "offline_files": changed})
+                for name, info in sorted(snapshot["files"].items()):
+                    source = self.root / "public" / key / name
+                    member = "reports/" + key + "/" + name
+                    if name.lower().endswith((".html", ".htm")) and self.config.base_url:
+                        if info["bytes"] > rotation.MAX_PAGE_BYTES:
+                            raise ValueError("HTML page exceeds offline export limit")
+                        buf = io.BytesIO()
+                        if read_file(source, info["bytes"], buf) != info:
+                            raise ValueError("exported page differs from its manifest")
+                        raw = buf.getvalue()
+                        page = catalog.portable_page(raw, self.config.base_url, key, name, records)
+                        if page != raw:
+                            archive.writestr("originals/" + key + "/" + name, raw)
+                            changed[name] = {"sha256": hashlib.sha256(page).hexdigest(), "bytes": len(page)}
+                        archive.writestr(member, page)
+                    else:
+                        with archive.open(member, "w", force_zip64=info["bytes"] >= 2**30) as dest:
+                            if read_file(source, info["bytes"], dest) != info:
+                                raise ValueError("exported file differs from its manifest")
+            archive.writestr("manifest.json", canonical(manifest))
+        return sum(len(row["offline_files"]) for row in manifest["reports"])
+
+    def export(self, report_id, output, *, include=()):
+        """Save only explicitly named snapshots. No catalog, recency or retention changes."""
+        keys = [identity(key) for key in (report_id, *include)]
+        if len(keys) > MAX_EXPORT_REPORTS or len(set(keys)) != len(keys):
+            raise ValueError(f"select up to {MAX_EXPORT_REPORTS} distinct reports to export")
+        output = absolute_path(output)
+        if output.suffix.lower() != ".zip" or output.parent.resolve().is_relative_to(self.root.resolve()):
+            raise ValueError("choose a new ZIP file outside the report store")
+        owned_directory(output.parent)
+        if output.is_symlink() or output.exists():
+            raise ValueError("export destination already exists")
+        with self.locked(read_only=True, create=False) as exists:
+            if not exists:
+                raise ValueError("report store has no published reports")
+            records = self._export_records(keys)
+        file_count = sum(len(r["snapshot"]["files"]) for r in records.values())
+        if file_count > MAX_EXPORT_FILES:
+            raise ValueError("selection exceeds export file-count limit")
+        with tempfile.TemporaryDirectory(prefix=".report-export-", dir=output.parent) as directory:
+            temp = Path(directory) / "bundle.zip"
+            with temp.open("xb") as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                changed = self._write_export(stream, records)
+                stream.flush()
+                os.fsync(stream.fileno())
+            digest = read_file(temp, temp.stat().st_size)
+            with self.locked(read_only=True, create=False) as exists:
+                if not exists or self._export_records(keys) != records:
+                    raise ValueError("selected reports changed during export")
+                os.link(temp, output)  # Atomic create, including if another writer just finished.
+                sync_directory(output.parent)
+        return {"state": "exported", "output": str(output), "report_ids": keys,
+                "file_count": file_count, "relocated_pages": changed, **digest}
 
     def list(self, *, limit=50, cursor=None, project=None):
         if type(limit) is not int or not 1 <= limit <= 200:

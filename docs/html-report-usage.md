@@ -120,6 +120,42 @@ For a comparison, link earlier reports in the new HTML and open the snapshots
 in separate tabs. Reports that share a label remain individual snapshots with
 their original links. You choose which reports to compare.
 
+### Save a portable copy
+
+The source checkout provides an owner-only ZIP export. Choose a published
+report by its full ID from the list. Repeat `--include` for each additional
+snapshot you want to keep with it.
+
+```sh
+scripts/codex-plus-report --json list --project reading-list
+scripts/codex-plus-report export "$report_id" --include "$comparison_id" \
+  --output "$HOME/reading-list.zip"
+```
+
+Use a new absolute ZIP path outside the store in an existing directory you
+own that others cannot write to. The command saves up to 32 distinct reports
+and 10,000 files per selection. It checks each file against its snapshot,
+then checks that the selected records still match before creating the final
+file. An existing file is never replaced. The export skips server startup,
+view tracking and cache rotation. Earlier authoring directories are optional.
+
+Extract the ZIP and open `index.html`. With a configured library URL, the
+export relocates static HTML links and common embedded resources between
+selected snapshots. Library and project links lead to the saved index.
+Unselected reports stay outside the ZIP. Links to them still need the
+original host and a resident copy. A store without a base URL keeps the
+original page links. Test important interactions offline before relying on
+an archive. JavaScript-generated URLs, CSS references, media source sets and
+external services can still depend on the network or an HTTP origin.
+
+The `reports/` directory holds the browsable copies. For a changed page,
+`originals/` holds the original HTML at the same relative path.
+`manifest.json` records each original snapshot and its file digests, plus
+the digests of the relocated pages under `offline_files`. Hosted HTML must
+be UTF-8 and at most 32 MiB per page. Keep the ZIP with the intended
+audience. It contains the selected files, including their existing scripts,
+and survives cache cleanup.
+
 ### Delete and repair
 
 ```sh

@@ -5,10 +5,14 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime, timezone
 from html import escape
+from html.parser import HTMLParser
 from pathlib import Path
+import posixpath
 import re
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 from xml.etree import ElementTree
+
+from . import rotation
 
 
 STYLE = Path(__file__).with_suffix(".css").read_text(encoding="utf-8")
@@ -104,6 +108,109 @@ def message(title, description, home=None):
 <style>html{{color-scheme:light dark;font:17px/1.55 system-ui,sans-serif}}
 main{{max-width:34rem;margin:14vh auto;padding:0 1.2rem}}a{{text-underline-offset:.2em}}</style>
 </head><body><main><h1>{escape(title)}</h1><p>{escape(description)}</p>{link}</main></body></html>\n""").encode()
+
+
+def portable_index(records):
+    """The archive has no web server to turn directory URLs into index files."""
+    items = []
+    for record in records:
+        snap = record["snapshot"]
+        href = f'reports/{record["report_id"]}/{quote(snap["entrypoint"])}'
+        project = escape(snap.get("project") or "Uncategorized")
+        items.append(f'<li><a href="{href}">{escape(snap["title"])}</a><br><small>{project}</small></li>')
+    return (f"""{_HEAD}<title>Saved reports</title>
+<style>html{{color-scheme:light dark;font:17px/1.55 system-ui,sans-serif}}
+main{{max-width:38rem;margin:8vh auto;padding:0 1.2rem}}li{{margin:1rem 0}}
+a{{text-underline-offset:.2em}}small{{opacity:.8}}</style></head>
+<body><main><h1>Saved reports</h1><p>Open a saved copy below. Other links, scripts and
+external assets may still need a connection.</p><ol>{''.join(items)}</ol></main></body></html>\n""").encode()
+
+
+class _PortablePage(HTMLParser):
+    """Change only start tags with relocated URLs. Ignore script text and comments."""
+
+    def __init__(self, text):
+        super().__init__()
+        self.text = text
+        self.tags = []
+        self.base = None
+        self.source_line = 1
+        self.line_start = 0
+        self.feed(text)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "base" and self.base is None:
+            self.base = dict(attrs).get("href")
+            if self.base and len(self.base) > rotation.MAX_URL_CHARS:
+                raise ValueError("HTML base URL exceeds export limit")
+        if not any(name in ("href", "src", "poster") or (tag == "object" and name == "data")
+                   for name, _ in attrs):
+            return
+        if len(self.tags) >= rotation.MAX_REFERENCES:
+            raise ValueError("HTML link count exceeds export limit")
+        line, col = self.getpos()
+        while self.source_line < line:
+            self.line_start = self.text.index("\n", self.line_start) + 1
+            self.source_line += 1
+        self.tags.append((self.line_start + col, self.get_starttag_text(), tag, attrs))
+
+    def render(self, base_url, key, name, reports):
+        location = base_url + key + "/" + quote(name)
+        base = urljoin(location, self.base or "")
+        home = urlsplit(base_url)
+        directory = posixpath.dirname(f"reports/{key}/{name}")
+
+        def relocate(raw):
+            if raw is None or raw[:5].lower() == "data:" or (not self.base and (not raw or raw.startswith(("#", "?")))):
+                return raw
+            if len(raw) > rotation.MAX_URL_CHARS:
+                raise ValueError("HTML reference exceeds export limit")
+            url = urlsplit(urljoin(base, raw))
+            member = rotation.resolve_member(home, base, raw, reports)
+            if member:
+                dest = "reports/" + member[0] + "/" + member[1]
+            elif ((url.scheme, url.netloc) == (home.scheme, home.netloc)
+                  and url.path in (home.path, home.path.rstrip("/"), home.path + "index.html")):
+                return posixpath.relpath("index.html", directory)
+            else:
+                # Keep references outside the selected set online. No linked
+                # content is fetched or silently added to the export.
+                return url.geturl() if self.base or url.geturl().startswith(base_url) else raw
+            path = quote(posixpath.relpath(dest, directory))
+            return urlunsplit(("", "", path, url.query, url.fragment))
+
+        parts = []
+        cursor = 0
+        expanded = len(self.text)
+        for start, original, tag, attrs in self.tags:
+            rewritten = []
+            for attr, value in attrs:
+                if tag == "base" and attr == "href":
+                    continue
+                if attr in ("href", "src", "poster") or (tag == "object" and attr == "data"):
+                    value = relocate(value)
+                rewritten.append((attr, value))
+            if rewritten == attrs:
+                continue
+            fields = "".join(" " + k + (f'="{escape(v)}"' if v is not None else "") for k, v in rewritten)
+            replacement = "<" + tag + fields + ("/>" if original.endswith("/>") else ">")
+            expanded += len(replacement) - len(original)
+            if expanded > rotation.MAX_PAGE_BYTES * 2:
+                raise ValueError("expanded HTML exceeds export limit")
+            parts.extend((self.text[cursor:start], replacement))
+            cursor = start + len(original)
+        parts.append(self.text[cursor:])
+        return "".join(parts).encode()
+
+
+def portable_page(data, base_url, key, name, reports):
+    if not base_url:
+        return data
+    try:
+        return _PortablePage(data.decode()).render(base_url, key, name, reports)
+    except (AssertionError, RecursionError, ValueError) as error:
+        raise ValueError("cannot relocate links in the selected HTML page") from error
 
 
 def render(records, enabled=True, *, max_age_days=None):

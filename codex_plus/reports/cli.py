@@ -13,6 +13,9 @@ from .store import Store
 
 
 def readable(value):
+    if value.get("state") == "exported":
+        return (f'Saved {len(value["report_ids"])} report(s) to {value["output"]}.\n'
+                f'Extract the ZIP and open index.html. SHA-256 {value["sha256"]}')
     if value.get("mode") == "active" and "impact" in value:
         incoming = value["incoming_bytes"]
         scenario = "existing reports only" if incoming is None else f"one new report of {incoming} bytes"
@@ -101,6 +104,11 @@ def main(argv=None):
     publish.add_argument("--check-delivery", action="store_true")
     publish.add_argument("--expires-at", help="Explicit UTC-offset ISO deadline for an authorized temporary report")
     get = commands.add_parser("get"); get.add_argument("report_id"); get.add_argument("--check-delivery", action="store_true")
+    export = commands.add_parser("export", help="Save selected snapshots in a local ZIP with an offline index")
+    export.add_argument("report_id")
+    export.add_argument("--include", action="append", default=[], metavar="REPORT_ID",
+                        help="Also include this exact report and relocate links to it. Repeat for more reports")
+    export.add_argument("--output", type=Path, required=True, help="New absolute ZIP path outside the report store")
     listing = commands.add_parser("list"); listing.add_argument("--limit", type=int, default=50)
     listing.add_argument("--cursor"); listing.add_argument("--project")
     delete = commands.add_parser("delete"); delete.add_argument("report_id")
@@ -126,6 +134,7 @@ def main(argv=None):
             serving = ensure_server(store.config, args.config)
             if serving is not None: value["server"] = serving
         elif args.command == "get": value = store.get(args.report_id)
+        elif args.command == "export": value = store.export(args.report_id, args.output, include=args.include)
         elif args.command == "list": value = store.list(limit=args.limit, cursor=args.cursor, project=args.project)
         elif args.command == "delete": value = store.delete(args.report_id)
         elif args.command == "doctor":

@@ -113,7 +113,7 @@ def _origin(url):
     return url.scheme, url.hostname, url.port if url.port is not None else (443 if url.scheme == "https" else 80)
 
 
-def _target(home, base, href, reports):
+def resolve_member(home, base, href, reports):
     # Resolve URLs only into known manifest members. Never turn a link into
     # a filesystem path or use it to initiate an HTTP request.
     try:
@@ -173,7 +173,7 @@ class StaticLinks:
         finally:
             self.remaining = parser.remaining
         for kind, href in parser.targets:
-            resolved = _target(self.home, base, href, self.reports)
+            resolved = resolve_member(self.home, base, href, self.reports)
             if resolved:
                 yield kind, *resolved
 
