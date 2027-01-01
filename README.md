@@ -166,9 +166,10 @@ existing explicit Snap paths.
 
 Managed configuration selects **v0.1.0-preview.38** for workers.
 Starship monitoring uses **v0.1.0-preview.41**.
-Starship reporting uses **v0.1.0-preview.42**.
+Starship reporting uses **v0.1.0-preview.42**. Snap and Carbon run the
+same reporting release in their default homes.
 The [deployment receipt](docs/reliability-packaging-results.md#preview42-project-labels-and-grouped-browsing)
-records the package checks, fresh MCP connections and report server restart.
+records the package checks, fresh MCP connections and running servers.
 See the [managed selections](docs/runtime-distribution.md#current-managed-state)
 for the scope of this rollout.
 

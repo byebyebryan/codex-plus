@@ -60,7 +60,8 @@ Codex Plus `v0.1.0-preview.42` unifies workers, monitoring and reporting under o
 version, source commit and release. Optional archives retain each component's
 dependencies and configuration. Managed source selects preview.38 artifacts
 for workers. Starship monitoring uses preview.41.
-Starship reporting uses preview.42.
+Starship reporting uses preview.42. Snap and Carbon run the same report
+library in their default homes with independent stores and limits.
 The [deployment receipt](reliability-packaging-results.md#preview42-project-labels-and-grouped-browsing)
 records the [selected packages](runtime-distribution.md#current-managed-state)
 and the running server separately. Snap's default and Work environments

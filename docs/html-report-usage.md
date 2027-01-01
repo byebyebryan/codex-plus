@@ -424,10 +424,12 @@ data paths. `CODEX_PLUS_REPORT_CONFIG`, `--config` and `--data-root` select
 explicit paths. A missing explicitly selected config stops the command.
 [Environment contract](environments.md) · [Configuration schema and limits](html-report-plan.md#configuration-and-serving-ownership).
 
-On Snap, the work MCP uses `report-work.toml` and port 8788. OSS uses
-`report.toml` and port 8787. For a standalone work command, select the work
-home **and** pass its existing config explicitly. Setting `CODEX_HOME` alone
-selects the derived default.
+On Snap, the Work MCP uses `report-work.toml` and port 8788. OSS uses
+`report.toml` and port 8787. The MCP commands share a selected package.
+The separate Work HTTP service keeps its loaded version until its owner
+restarts it. For a standalone Work command, select the Work home **and**
+pass its existing config explicitly. Setting `CODEX_HOME` alone selects
+the derived default.
 
 ### Choose a reachable endpoint
 
