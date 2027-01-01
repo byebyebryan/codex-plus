@@ -10,9 +10,11 @@ The installed preview.41 package remains available for rollback. Starship
 monitoring stayed on preview.41 and workers on preview.38.
 
 Snap and Carbon then [upgraded their default report libraries](runtime-distribution.md#current-managed-state)
-from preview.30. Their existing stores keep rotation disabled. Both hosts
-retain preview.30 and its matching skill for rollback. Snap's separate Work
-service remains under local management.
+from preview.30 and activated the same cache policy as Starship. Each
+library rotates on publication with limits of 100 days, 10 GiB and 1,000
+reports. Both hosts retain preview.30 and its matching skill for rollback.
+Deactivate the cache before selecting that older publisher. Snap's
+separate Work service remains under local management.
 
 **Preview.41 · 2027-01-01 UTC.** The [library](html-report-usage.md#find-and-share-earlier-reports)
 shows storage and report count against the store's limits. Opt-in caches

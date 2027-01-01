@@ -88,18 +88,18 @@ Managed source selects workers **preview.38** from `a8a9803`.
 Starship monitoring uses **preview.41** from `1db1af8`.
 Starship reporting uses **preview.42** from `dffbd4a`.
 Snap and Carbon use the same reporting release in their default homes.
-They retain preview.30 for rollback. Each keeps its 5 GiB limit and
-1,000-report capacity with rotation disabled. Starship retains preview.41
-for rollback and runs its opted-in cache.
+Each of the three libraries has its own [active cache](html-report-usage.md#rotate-an-opted-in-report-cache)
+with limits of **100 days from publication, 10 GiB and 1,000 reports**.
+Starship retains preview.41 for rollback. Snap and Carbon retain preview.30,
+which requires cache deactivation before switching back.
 
 On 2027-01-01 UTC, Starship verified all three installed manifests. The
 doctor reports `mixed` because the components use different versions.
 Fresh MCP connections exposed 17 monitoring tools and four report tools.
 Existing clients pick up the selected version on reconnect.
-The Starship report server restarted on preview.42 with cache tracking
-enabled. Snap and Carbon started their own servers on preview.42.
-Their reporting upgrade left monitoring and workers in place. Snap's
-separate Work service has its own lifecycle.
+All three report servers run preview.42 with view tracking enabled.
+The reporting upgrade left monitoring and workers in place. Snap's
+separate Work service has its own configuration and lifecycle.
 
 See the [reporting receipt](reliability-packaging-results.md#preview42-project-labels-and-grouped-browsing),
 the [monitoring receipt](reliability-packaging-results.md#preview41-short-report-links-and-library-usage),

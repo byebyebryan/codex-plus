@@ -244,9 +244,13 @@ with `doctor` and `repair`.
 
 ### Rotate an opted-in report cache
 
-Cache rotation is opt-in. A store with rotation disabled keeps its 5 GiB
-default and has no automatic age limit. An existing store needs explicit
-activation before it can rotate.
+The default libraries on Starship, Snap and Carbon have opted into cache
+rotation. Each applies the limits below to its own store when a new report
+is published. Snap's separate Work library uses its own configuration.
+
+For standalone installations, rotation is opt-in. With rotation disabled,
+the default storage limit is 5 GiB and there is no automatic age limit.
+An existing store needs explicit activation before it can rotate.
 
 With rotation enabled, preview.42 uses these limits for settings
 you omit. An earlier explicit deadline still applies. When a new publication

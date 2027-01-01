@@ -38,13 +38,23 @@ from preview.30. An isolated check on each host restored preview.30,
 reselected preview.42 and verified the retained snapshot, skill and store
 format. On both hosts, the installed files and modes matched the published
 archive before selection. The new servers started on the existing addresses.
-Both kept their 5 GiB and 1,000-report limits with rotation disabled.
+The package upgrade alone left both stores at 5 GiB and 1,000 reports
+with rotation disabled.
 
 Each host and a second machine verified every full report URL, short
 redirect and entrypoint digest. Chromium and Firefox checked both views,
 search, history, mobile layout and the static links. Fresh MCP connections
 exposed four reporting tools on each host. The rollout preserved monitoring,
 workers and the separate Snap Work service.
+
+The subsequent policy change enabled rotation on Snap and Carbon with
+the same limits as Starship. Each library has 10 GiB, 1,000 reports and
+a 100-day age limit from publication. The reviewed activation plans and
+the completed activations removed zero reports. Both servers restarted
+with view tracking enabled. Checks verified the usage meters, existing
+snapshots, metadata and short links. Isolated rollback tests deactivated
+the cache before selecting preview.30, then reactivated it on preview.42
+and verified the same snapshot and catalog.
 
 ## Preview.41 short report links and library usage
 
