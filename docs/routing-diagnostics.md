@@ -126,6 +126,11 @@ and native history. An async-only turn has no confirmed final answer. Missing
 or unfamiliar delivery fields keep the original first-final rule. A later
 answer cannot replace an earlier ordinary final to earn delivery credit.
 
+The preview.41 audit also accepts an exact `delivery.verified_short_url`
+from a verified receipt for the same host and snapshot. A linked shortcut
+and its full address count as one snapshot. A guessed prefix, an altered
+query or another host earns no credit. The audit performs no HTTP lookups.
+
 ## Astra-primary daily study
 
 Preview.28 can compare two policies on ordinary work. Arm A permits Astra

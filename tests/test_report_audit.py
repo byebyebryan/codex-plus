@@ -299,6 +299,26 @@ class ReportAuditTests(unittest.TestCase):
         self.assertEqual(got["reconciliation"]["turns_by_issue"], {"shell_output_without_matching_link": 1})
         self.assertNotIn("verified_created", got["turns_by_delivery"])
 
+    def test_verified_shortcuts_reconcile_mcp_shell_and_earlier_links_once(self):
+        short = f"https://library.example.test/r/{REPORT_ID[:12]}"
+        link = f"[Read]({short})"
+        receipt = native_receipt()
+        receipt["delivery"]["verified_short_url"] = short
+        tools = publication(turn_id(1), 13)
+        tools[-1]["payload"]["output"] = json.dumps({"isError": False, "structuredContent": receipt})
+        self.native_fixture([
+            (result_turn(1, 10, final=link, tools=tools), {2: mcp_item(receipt)}, link),
+            (result_turn(2, 20, final=LINK), {}, LINK),
+            (result_turn(3, 30, final=link), {1: command_item(aggregatedOutput=json.dumps(receipt))}, link),
+        ])
+        got = self.observed()
+        self.assertEqual(got["turns_by_delivery"],
+                         {"verified_created": 1, "earlier_reference": 1, "shell_reported_created": 1})
+        self.assertEqual(got["reconciliation"]["linked_turns"], 3)
+        self.assertEqual(got["reconciliation"]["distinct_linked_snapshots"], 1)
+        self.assertEqual(got["reconciliation"]["turns_by_evidence_source"]["rollout_native_mcp_overlap"], 1)
+        self.assertNotIn(short, json.dumps(got))
+
     def test_shell_receipt_requires_exact_literal_command_and_whole_stdout(self):
         for body in (BODY.replace("rtk cat", "echo ok; rtk cat"), BODY.replace("rtk cat evidence", "rtk cat other"),
                      BODY.replace(" > ", " '>' "), BODY.replace("example --check", "$(printf example) --check"),

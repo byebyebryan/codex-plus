@@ -388,7 +388,7 @@ class ThreadProjection:
             if native.issues - {"repeated_native_publication"}:
                 issues.add("publish_evidence_unknown")
 
-        held_urls = {receipt.url for receipt in held}
+        held_urls = {url for receipt in held for url in receipt.urls}
         earlier = {url: digest for url, (time, digest) in self.earlier_urls.items()
                    if time <= turn.started and url not in held_urls}
         delivery, backed = link_delivery(links, current, earlier)
@@ -409,9 +409,9 @@ class ThreadProjection:
                 sources = set()
                 current_links = set()
                 for receipt, origins in current.items():
-                    if receipt.url in backed:
+                    if receipt.urls & backed:
                         self.audit.snapshots.add(receipt.report_id)
-                        current_links.add(receipt.url)
+                        current_links.update(receipt.urls & backed)
                         sources.update(origins)
                         if {"rollout", "native_mcp"} <= origins:
                             sources.add("rollout_native_mcp_overlap")
@@ -421,7 +421,8 @@ class ThreadProjection:
                 self.audit.sources.update(sources)
             self.audit.observe(turn, statuses or {"no_report_delivery_observed"}, self.earlier_delivery)
         for receipt in current:
-            self.earlier_urls.setdefault(receipt.url, (instant, receipt.report_id))
+            for url in receipt.urls:
+                self.earlier_urls.setdefault(url, (instant, receipt.report_id))
         if turn.human_led and turn.has_user_text:
             self.earlier_delivery |= bool(delivery & {"verified_created", "verified_reused"})
 

@@ -14,6 +14,7 @@ PUBLISH = "mcp__html_report__report_publish"
 PUBLISH_NAMES = (PUBLISH, "html_report__report_publish")
 REPORT_ID = re.compile(r"[0-9a-f]{64}\Z")
 SNAPSHOT_PATH = re.compile(r"(?:^|/)reports/[0-9a-f]{64}(?:/|$)", re.I)
+SHORT_PATH = re.compile(r"/r/([0-9a-f]{12}(?:[0-9a-f]{4}){0,12})")
 REPORT_WORD = re.compile(r"\breports?\b", re.I)
 LOCAL_WORD = re.compile(r"\b(?:reports?|preview|html)\b", re.I)
 JS_STRING = re.compile(r'''"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*' ''', re.VERBOSE)
@@ -143,6 +144,11 @@ class Receipt(NamedTuple):
     publication: str
     url: str
     report_id: str
+    short_url: str | None = None
+
+    @property
+    def urls(self):
+        return {self.url, self.short_url} if self.short_url else {self.url}
 
     @property
     def snapshot(self):
@@ -159,9 +165,20 @@ def verified_receipt(value):
             or delivery.get("verified_url", href) != href):
         return None
     parts = web_parts(href)
-    if not parts or parts.scheme not in ("http", "https") or not parts.hostname:
+    if (not parts or parts.scheme not in ("http", "https") or not parts.hostname
+            or SHORT_PATH.fullmatch(parts.path)):
         return None
-    return Receipt(value["publication"], href, digest)
+    short = delivery.get("verified_short_url")
+    if short is not None:
+        # The publisher attests both the exact shortcut and its full target.
+        # Never infer another spelling from the report ID or from a link.
+        target = web_parts(short) if isinstance(short, str) else None
+        match = SHORT_PATH.fullmatch(target.path) if target else None
+        if (not match or not digest.startswith(match[1]) or delivery.get("verified_url") != href
+                or digest not in parts.path.split("/") or parts.username is not None
+                or parts.query or parts.fragment or short != f"{parts.scheme}://{parts.netloc}{target.path}"):
+            return None
+    return Receipt(value["publication"], href, digest, short)
 
 
 def visible_markdown(text):
@@ -220,7 +237,7 @@ def classify_link(label, href):
         return None
     remote = parts.scheme in ("http", "https") or (not parts.scheme and bool(parts.netloc))
     html_file = parts.path.casefold().endswith((".html", ".htm"))
-    snapshot = SNAPSHOT_PATH.search(parts.path)
+    snapshot = SNAPSHOT_PATH.search(parts.path) or SHORT_PATH.fullmatch(parts.path)
     if not remote and parts.scheme in ("", "file") and html_file:
         return "local_html"
     if remote and loopback(parts.hostname) and (html_file or snapshot or LOCAL_WORD.search(label)):
@@ -291,7 +308,7 @@ def same_snapshot_asset(href, accepted_urls):
         base = web_parts(url)
         if (base and parts.scheme == base.scheme and parts.netloc == base.netloc
                 and not parts.query and not parts.fragment):
-            match = re.fullmatch(r"(.*/reports/[0-9a-f]{64}/)(?:[^/]*)", base.path)
+            match = re.match(r"(.*/reports/[0-9a-f]{64}/)", base.path)
             if match and parts.path.startswith(match[1]):
                 relative = parts.path[len(match[1]):]
                 if re.fullmatch(r"(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+", relative):
@@ -302,11 +319,15 @@ def same_snapshot_asset(href, accepted_urls):
 def conflicting_receipts(receipts):
     """Hold a URL mapped to different IDs or an ID mapped to different URLs."""
     receipts = set(receipts)
-    by_id, by_url = defaultdict(set), defaultdict(set)
+    by_id, by_url, shortcuts = defaultdict(set), defaultdict(set), defaultdict(set)
     for receipt in receipts:
         by_id[receipt.report_id].add(receipt.url)
-        by_url[receipt.url].add(receipt.report_id)
-    return {r for r in receipts if len(by_id[r.report_id]) > 1 or len(by_url[r.url]) > 1}
+        if receipt.short_url:
+            shortcuts[receipt.report_id].add(receipt.short_url)
+        for url in receipt.urls:
+            by_url[url].add(receipt.report_id)
+    return {r for r in receipts if len(by_id[r.report_id]) > 1 or len(shortcuts[r.report_id]) > 1
+            or any(len(by_url[url]) > 1 for url in r.urls)}
 
 
 def conflicting_sources(rollout, native):
@@ -325,9 +346,11 @@ def link_delivery(links, current, earlier_urls):
     """Classify exact links and return the URLs backed by receipt evidence."""
     statuses = set()
     linked_urls = {href for _, href in links}
-    current_urls = {receipt.url for receipt in current}
+    current_urls = {url for receipt in current for url in receipt.urls}
+    asset_bases = set()
     for receipt, sources in current.items():
-        if receipt.url in linked_urls:
+        if receipt.urls & linked_urls:
+            asset_bases.add(receipt.url)
             prefix = "shell_reported" if sources == {"shell_output"} else "verified"
             statuses.add(f"{prefix}_{receipt.publication}")
         else:
@@ -338,7 +361,7 @@ def link_delivery(links, current, earlier_urls):
             continue
         if href in earlier_urls:
             statuses.add("earlier_reference")
-        elif same_snapshot_asset(href, backed):
+        elif same_snapshot_asset(href, backed | asset_bases):
             statuses.add("same_snapshot_asset_link")
         elif status := classify_link(label, href):
             statuses.add(status)
@@ -348,4 +371,4 @@ def link_delivery(links, current, earlier_urls):
 def project_delivery(final_text, items, earlier_urls):
     statuses, receipts = rollout_receipts(items)
     delivery, _ = link_delivery(list(readable_links(final_text)), {r: {"rollout"} for r in receipts}, earlier_urls)
-    return statuses | delivery, {r.url for r in receipts}
+    return statuses | delivery, {url for r in receipts for url in r.urls}

@@ -269,9 +269,9 @@ class NativeHistory:
             elif order >= ordinal or update >= ordinal or completion > started:
                 result.issues.add("late_native_publish")
             elif receipt := native_receipt(source, item):
-                if (receipt.url in native_hrefs) != (receipt.url in hrefs):
+                if (receipt.urls & native_hrefs) != (receipt.urls & hrefs):
                     raise InvalidEvidence("first_final_links_mismatch")
-                if source == "shell_output" and receipt.url not in hrefs:
+                if source == "shell_output" and not receipt.urls & hrefs:
                     result.issues.add("shell_output_without_matching_link")
                 else:
                     if receipt.snapshot in seen_snapshots:

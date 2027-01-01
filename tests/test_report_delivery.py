@@ -2,7 +2,7 @@
 import json
 import unittest
 
-from codex_plus.report_delivery import PUBLISH, project_delivery
+from codex_plus.report_delivery import PUBLISH, Receipt, conflicting_receipts, project_delivery
 
 
 DIGEST = "a" * 64
@@ -30,6 +30,37 @@ def operation(value, *, name=PUBLISH, call_id="call", output_id=None, code=None)
 
 
 class ReceiptProjectionTests(unittest.TestCase):
+    def test_only_the_verified_shortcut_and_canonical_url_count_as_the_same_snapshot(self):
+        short = f"https://library.example.test/r/{DIGEST[:12]}"
+        full = URL + "part/one/"
+        checked = {"state": "verified", "verified_url": full, "verified_short_url": short}
+        items = operation(envelope(receipt(url=full, delivery=checked)))
+        for href in (short, full):
+            result = project_delivery(f"[Open]({href}) [Clip]({URL}media/video.mp4)", items, set())
+            self.assertEqual(result, ({"verified_created", "same_snapshot_asset_link"}, {full, short}))
+        for href in (short + "?other=1", short + "aaaa", short.replace("library", "other")):
+            self.assertEqual(project_delivery(f"[Open]({href})", items, set())[0],
+                             {"verified_receipt_without_link", "unresolved_report_link"})
+        self.assertEqual(project_delivery(f"[Open]({short})", operation(envelope(receipt())), set())[0],
+                         {"verified_receipt_without_link", "unresolved_report_link"})
+        self.assertEqual(project_delivery(f"[Open]({short})", operation(envelope(receipt(url=short))), set())[0],
+                         {"publish_evidence_unknown", "unresolved_report_link"})
+        self.assertEqual(project_delivery(f"[Open]({short})", [], {full, short})[0], {"earlier_reference"})
+
+    def test_malformed_or_conflicting_shortcut_evidence_never_establishes_delivery(self):
+        short = f"https://library.example.test/r/{DIGEST[:12]}"
+        checked = {"state": "verified", "verified_url": URL}
+        for invalid in (short + "/", short + "#part", short.replace("library", "foreign"),
+                        short.replace(DIGEST[:12], "b" * 12), short[:-1], True):
+            items = operation(envelope(receipt(delivery=dict(checked, verified_short_url=invalid))))
+            self.assertEqual(project_delivery(f"[Open]({short})", items, set()),
+                             ({"publish_evidence_unknown", "unresolved_report_link"}, set()))
+        first = Receipt("created", URL, DIGEST, short)
+        other = DIGEST[:12] + "b" * 52
+        second = Receipt("created", URL.replace(DIGEST, other), other, short)
+        self.assertEqual(conflicting_receipts({first, second}), {first, second})
+        self.assertFalse(conflicting_receipts({first, second._replace(short_url=short + "bbbb")}))
+
     def test_exact_hrefs_and_earlier_references_can_share_a_final(self):
         statuses, urls = project_delivery(f"{LINK} and [Earlier]({OLDER}).",
                                           operation(envelope(receipt("reused"))), {OLDER, URL})
