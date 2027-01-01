@@ -1,5 +1,30 @@
 # HTML report implementation evidence
 
+## Short links and usage gauges
+
+The preview.41 [browser fixture](../tests/report_catalog_browser.cjs)
+compares both gauges with the full library while filtering, changing
+projects and resizing from 320 to 1,400 pixels. Both meters remain
+available with JavaScript disabled. The [server tests](../tests/test_report_server.py)
+cover collisions after eviction, unissued names, incorrect redirects and
+view counting. A redirect alone leaves view history unchanged. A reader
+following it to the start page records one view.
+
+In an isolated library the preview.41 publisher returned the full address
+while the preview.40 server ran. Restarting on preview.41 registered the
+existing nested page. Reusing that snapshot returned a verified short link.
+A preview.40 writer then replaced the static catalog. The running server
+showed both reports with current gauges. Rebuilding the index with
+preview.41 registered the new report and refreshed the on-disk gauges.
+An export containing both reports rewrote the short link to the included
+page and preserved its query and fragment.
+
+Restarting on preview.40 restored full links only. After reselection and
+restart, preview.41 served the original short address again. The snapshot
+metadata and shortcut registry were byte-identical across that rollback.
+See the [deployment receipt](reliability-packaging-results.md#preview41-short-report-links-and-library-usage)
+for the installed package and live HTTP checks.
+
 ## Library navigation
 
 The preview.39 source renders one self-contained index. The browser fixture

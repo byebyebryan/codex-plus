@@ -1,5 +1,41 @@
 # Everyday reliability and native packaging results
 
+## Preview.41 short report links and library usage
+
+[Release v0.1.0-preview.41](https://github.com/byebyebryan/codex-plus/releases/tag/v0.1.0-preview.41)
+ships from [`1db1af8`](https://github.com/byebyebryan/codex-plus/commit/1db1af84bdb740f6f145536df776a360519a6c91).
+Python 3.11 and 3.14 each passed 767 tests and built the same five files.
+Draft and public downloads matched the local builds and GitHub's digests.
+[Validation](https://github.com/byebyebryan/codex-plus/actions/runs/53103399809)
+and [Pages](https://github.com/byebyebryan/codex-plus/actions/runs/53103399729)
+passed on the tagged commit.
+
+An isolated install switched from preview.40 to preview.41, rolled back
+and selected preview.41 again. The [report checks](html-report-results.md#short-links-and-usage-gauges)
+covered an older publisher, a nested start page, an offline export and
+reuse of the original short address after rollback. The downloaded monitoring
+archive matched the verified short link to the same snapshot in its
+[delivery audit](routing-diagnostics.md#retrospective-report-delivery-audit).
+
+On 2027-01-01 UTC, Starship staged both [managed packages](runtime-distribution.md#current-managed-state)
+through chezmoi. All 44 monitoring files and 27 reporting files matched
+the published archives in contents and modes before the switch. The
+owned report server restarted from preview.39 to preview.41 with view
+tracking enabled. All three installed manifests verified. Workers stayed
+on preview.38 and the native Codex owners kept running.
+
+Every report present at the switch retained its URL and file digests.
+HTTP checks verified the start page and a distinct short redirect for
+each report. Chromium and Firefox checked the gauges, filtering and a
+nested page with query parameters and a fragment. A second host fetched
+the library and identical page bytes through both report addresses.
+
+Fresh MCP connections reported preview.41 with 17 monitoring tools and
+four reporting tools. An existing connection still returned the verified
+full URL. The new reporting connection returned both verified addresses.
+Starship retained both preview.40 packages for rollback. This rollout
+left other hosts' installations unchanged.
+
 ## Preview.40 report preview, export and delivery audit
 
 [Release v0.1.0-preview.40](https://github.com/byebyebryan/codex-plus/releases/tag/v0.1.0-preview.40)

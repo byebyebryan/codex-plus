@@ -1,5 +1,22 @@
 # Implementation handoff
 
+**Preview.41 · 2027-01-01 UTC.** The [library](html-report-usage.md#find-and-share-earlier-reports)
+shows storage and report count against the store's limits. Opt-in caches
+default to 100 days, 10 GiB and 1,000 reports. Configure all three values
+explicitly when publishers on different releases share a cache.
+
+The built-in server registers [short links](html-report-usage.md#short-report-links)
+for existing reports on restart. Keep the private `short-links/` registry
+with store backups. A checked receipt can now include `delivery.verified_short_url`
+alongside the full snapshot URL. The [delivery audit](routing-diagnostics.md#retrospective-report-delivery-audit)
+accepts either verified address. The [qualification notes](html-report-results.md#short-links-and-usage-gauges)
+cover older publishers, collisions and rollback.
+
+The [release and deployment receipt](reliability-packaging-results.md#preview41-short-report-links-and-library-usage)
+records Starship's monitoring and reporting upgrade, the owned HTTP server
+restart and verification of every resident report. Workers stayed on
+preview.38. Existing MCP clients pick up preview.41 on reconnect.
+
 **Preview.40 · 2026-12-30 UTC.** The owner report CLI can now
 [preview rotation on an active cache](html-report-usage.md#preview-a-running-cache)
 and [save selected reports for offline use](html-report-usage.md#save-a-portable-copy).

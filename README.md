@@ -32,24 +32,24 @@ components you need in the [setup guide](docs/getting-started.md).
 
 ## Current status
 
-**v0.1.0-preview.40** includes a [read-only cache preview](docs/html-report-usage.md#preview-a-running-cache)
-and [portable ZIP exports](docs/html-report-usage.md#save-a-portable-copy).
-See which reports would leave the cache and which surviving reports link
-to them. Save the reports you want to keep together, then open the extracted
-index offline. [Release and verification](docs/reliability-packaging-results.md#preview40-report-preview-export-and-delivery-audit).
+**v0.1.0-preview.41** includes [short report links](docs/html-report-usage.md#short-report-links)
+that fit more easily on one terminal line. The verified link opens the
+report's start page, even deep inside an export. Existing full links keep
+working. [Release and verification](docs/reliability-packaging-results.md#preview41-short-report-links-and-library-usage).
 
-Browse the [searchable library](docs/html-report-usage.md#find-and-share-earlier-reports)
-across projects or bookmark one project and its search results. Authors can
-[link back to the library](docs/html-report-usage.md#link-back-from-a-new-report)
-before publishing a project's first report.
+The [report library](docs/html-report-usage.md#find-and-share-earlier-reports)
+shows storage and report count against the configured limits. Opt-in caches
+default to 100 days, 10 GiB and 1,000 reports. [Preview removals](docs/html-report-usage.md#preview-a-running-cache)
+and [save an offline copy](docs/html-report-usage.md#save-a-portable-copy)
+of reports you want to keep together.
 
 The release retains all seven worker workflows and four current roles.
 The [private daily-work audit](docs/routing-diagnostics.md#retrospective-daily-work-audit)
 covers watches, wakeups, peer handoffs and routing, with offline status,
 private receipt explanations and a direct-worker census. The
 [report delivery audit](docs/routing-diagnostics.md#retrospective-report-delivery-audit)
-reconciles browser links with native publisher receipts. It now skips
-explicitly asynchronous updates when identifying the first final answer.
+checks the first final answer against native publisher receipts. Either
+verified address counts for the same snapshot.
 
 In [Persistent mode](docs/daily-use.md), keep active checks in the same turn
 with your chosen primary. Use a watch for independent background work. The
@@ -162,10 +162,10 @@ See [multiple environments](docs/environments.md) for portable defaults and the
 existing explicit Snap paths.
 
 Managed configuration selects **v0.1.0-preview.38** for workers.
-Starship selects **v0.1.0-preview.40** for monitoring and reporting.
-The [deployment receipt](docs/reliability-packaging-results.md#preview40-report-preview-export-and-delivery-audit)
-records the package checks and fresh MCP connections. The running report
-server stayed on preview.39. See the [managed selections](docs/runtime-distribution.md#current-managed-state)
+Starship selects **v0.1.0-preview.41** for monitoring and reporting.
+The [deployment receipt](docs/reliability-packaging-results.md#preview41-short-report-links-and-library-usage)
+records the package checks, fresh MCP connections and report server restart.
+See the [managed selections](docs/runtime-distribution.md#current-managed-state)
 for the scope of this rollout.
 
 New private studies record versions per episode. An explicit policy update

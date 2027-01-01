@@ -124,7 +124,10 @@ The JSON receipt keeps the full URL and report ID. Unchecked inventory
 reads make no network requests. Always use the full ID for owner commands.
 
 On upgrade, restart the owned report server once to enable the route and
-register existing reports. Static hosting and earlier servers can keep
+register existing reports. A publisher that was already connected may still
+return full links until it reconnects. For reports it added after the restart,
+run `codex-plus-report catalog-rebuild` with the new release to register
+short links without republishing. Static hosting and earlier servers can keep
 serving ordinary snapshot links. The short address expires with the report.
 Keep the private `short-links/` directory with store backups so previously
 issued names stay reserved across removals and restores.
@@ -239,7 +242,7 @@ Cache rotation is opt-in. A store with rotation disabled keeps its 5 GiB
 default and has no automatic age limit. An existing store needs explicit
 activation before it can rotate.
 
-With rotation enabled, the current source uses these limits for settings
+With rotation enabled, preview.41 uses these limits for settings
 you omit. An earlier explicit deadline still applies. When a new publication
 would exceed either capacity limit, the publisher can evict the least
 recently used reports before they reach the age limit.
@@ -250,7 +253,7 @@ recently used reports before they reach the age limit.
 | `max_store_bytes` | 10737418240 | 10 GiB across all reports |
 | `max_store_reports` | 1000 | Published reports across all projects |
 
-The published preview.40 package defaults to 60 days and 8 GiB for caches.
+Preview.40 used 60 days and 8 GiB by default for caches.
 If writers on different versions share a store, set all three limits
 explicitly so they agree on when to evict reports. After an age change,
 `codex-plus-report catalog-rebuild` refreshes the library notice. Existing
