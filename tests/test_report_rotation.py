@@ -26,7 +26,7 @@ class RotationTests(unittest.TestCase):
         fixture = tempfile.TemporaryDirectory()
         self.addCleanup(fixture.cleanup)
         self.root = Path(fixture.name)
-        self.config = Config(self.root / "library", cache_rotation_enabled=True,
+        self.config = Config(self.root / "library", cache_rotation_enabled=True, max_report_age_days=60,
                              max_store_reports=3, max_store_bytes=50, max_bundle_bytes=50)
         self.store = Store(self.config)
         self.source = self.root / "index.html"
@@ -42,6 +42,24 @@ class RotationTests(unittest.TestCase):
 
     def ids(self):
         return {r["report_id"] for r in self.store.list()["reports"]}
+
+    def test_default_cache_keeps_reports_until_day_100_then_rotates_on_publish(self):
+        self.store = Store(Config(self.root / "library", cache_rotation_enabled=True))
+        first = self.publish("First")
+        self.assertEqual(first["retention"]["eligible_at"], date(100))
+        self.assertIn("after 100 days", (self.store.root / "public/index.html").read_text())
+        second = self.publish("Second", 61)
+        self.assertEqual(second["rotation"]["age"], 0)
+        with patch.object(store_module, "timestamp", return_value=date(99)):
+            preview = self.store.preview_rotation()
+            self.assertEqual(preview["limits"], {"max_age_days": 100, "bytes": 10 * 1024**3, "reports": 1000})
+            self.assertEqual(preview["victims"], [])
+            due = self.store.preview_rotation(as_of=date(100))
+            self.assertEqual([v["report_id"] for v in due["victims"]], [first["report_id"]])
+            self.assertEqual(self.ids(), {first["report_id"], second["report_id"]})
+        third = self.publish("Third", 100)
+        self.assertEqual(third["rotation"], {"age": 1, "capacity": 0, "removed_bytes": first["byte_count"]})
+        self.assertEqual(self.ids(), {second["report_id"], third["report_id"]})
 
     def test_exact_fit_then_pressure_makes_space_and_keeps_most_recent_view(self):
         first = self.publish("First", 0)

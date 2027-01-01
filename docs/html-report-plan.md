@@ -69,10 +69,10 @@ slots. [Operator procedure](html-report-usage.md#check-capacity-and-expire-tempo
 
 ## Opt-in cache rotation
 
-Stores that opt in use a default limit of 1,000 snapshots and 8 GiB and a
-maximum age of 60 days from publication. An explicit earlier deadline still
-applies. Age eligibility is evaluated on a valid new publish or initial
-activation. A qualifying HTTP GET for the registered report entrypoint records
+The default cache limits are 100 days from publication, 10 GiB and 1,000
+snapshots. Each explicit limit overrides its own default. An earlier report
+deadline still applies. The publisher checks age on initial activation and
+each valid new publication. A qualifying HTTP GET for the report entrypoint records
 recency for capacity eviction. Internal delivery checks, asset requests and
 catalog views leave recency alone. A snapshot with no recorded view sorts by
 publication time, with publication time and identity breaking ties.

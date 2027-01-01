@@ -207,13 +207,26 @@ with `doctor` and `repair`.
 
 ### Rotate an opted-in report cache
 
-Cache rotation is opt-in. Existing configs and stores keep the legacy behavior
-until an owner enables and explicitly activates it. In cache mode, reports become
-eligible by age from their creation time and may be evicted least-recently-used
-to satisfy byte or report-count limits. The defaults are 60 days, 8 GiB and
-1,000 reports. `max_report_age_days` accepts an integer from 1 through 3650;
-`max_store_bytes` can override the byte cap. With rotation disabled, an omitted
-byte cap keeps the historical 5 GiB default.
+Cache rotation is opt-in. A store with rotation disabled keeps its 5 GiB
+default and has no automatic age limit. An existing store needs explicit
+activation before it can rotate.
+
+With rotation enabled, the current source uses these limits for settings
+you omit. An earlier explicit deadline still applies. When a new publication
+would exceed either capacity limit, the publisher can evict the least
+recently used reports before they reach the age limit.
+
+| Setting | Cache default | Meaning |
+| --- | ---: | --- |
+| `max_report_age_days` | 100 | Days from publication, from 1 through 3650 |
+| `max_store_bytes` | 10737418240 | 10 GiB across all reports |
+| `max_store_reports` | 1000 | Published reports across all projects |
+
+The published preview.40 package defaults to 60 days and 8 GiB for caches.
+If writers on different versions share a store, set all three limits
+explicitly so they agree on when to evict reports. After an age change,
+`codex-plus-report catalog-rebuild` refreshes the library notice. Existing
+reports keep their original publication dates.
 
 Rotation is passive: ordinary publish activity applies it, with no hourly timer.
 Preview, identical retries to unexpired residents, `get`, `list`, and other read

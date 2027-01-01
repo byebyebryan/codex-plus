@@ -67,7 +67,7 @@ class Config:
     server_bind: str | None = None
     server_autostart: bool = False
     cache_rotation_enabled: bool = False
-    max_report_age_days: int = 60
+    max_report_age_days: int = 100
 
     def __post_init__(self):
         object.__setattr__(self, "data_root", absolute_path(self.data_root))
@@ -85,8 +85,8 @@ class Config:
         if type(self.max_report_age_days) is not int or not 1 <= self.max_report_age_days <= 3650:
             raise ValueError("max_report_age_days must be an integer from 1 through 3650")
         if self.max_store_bytes is None:
-            object.__setattr__(self, "max_store_bytes", (8 if self.cache_rotation_enabled else 5)
-                               * 1024 * 1024 * 1024)
+            default_gib = 10 if self.cache_rotation_enabled else 5
+            object.__setattr__(self, "max_store_bytes", default_gib * 1024**3)
         for name in ("max_bundle_bytes", "max_bundle_files", "max_store_bytes", "max_store_reports"):
             if type(getattr(self, name)) is not int or getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be a positive integer")

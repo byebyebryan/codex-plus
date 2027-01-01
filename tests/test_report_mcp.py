@@ -45,15 +45,16 @@ class ReportMCPTests(unittest.TestCase):
         self.assertIn("owner-scheduled cleanup", instructions)
         self.assertIn("link its exact snapshot URL in the first final answer", instructions)
 
-    def test_cache_config_is_opt_in_and_uses_contextual_byte_default(self):
+    def test_cache_config_is_opt_in_and_uses_contextual_limits(self):
         legacy = Config(self.root / "legacy")
         self.assertFalse(legacy.cache_rotation_enabled)
         self.assertEqual(legacy.max_store_bytes, 5 * 1024**3)
         self.assertEqual(legacy.max_store_reports, 1000)
-        self.assertEqual(legacy.max_report_age_days, 60)
 
         opted_in = Config(self.root / "cache", cache_rotation_enabled=True)
-        self.assertEqual(opted_in.max_store_bytes, 8 * 1024**3)
+        self.assertEqual(opted_in.max_report_age_days, 100)
+        self.assertEqual(opted_in.max_store_bytes, 10 * 1024**3)
+        self.assertEqual(opted_in.max_store_reports, 1000)
         bounded = Config(self.root / "bounded-cache", cache_rotation_enabled=True,
                          max_store_bytes=3 * 1024**3, max_report_age_days=14)
         self.assertEqual(bounded.max_store_bytes, 3 * 1024**3)
@@ -61,14 +62,29 @@ class ReportMCPTests(unittest.TestCase):
 
         options = self.root / "cache.toml"
         options.write_text("schema=1\ncache_rotation_enabled=true\n")
-        self.assertEqual(load(options, data_root=self.store).max_store_bytes, 8 * 1024**3)
+        self.assertEqual(load(options, data_root=opted_in.data_root), opted_in)
         options.write_text("schema=1\n")
-        self.assertEqual(load(options, data_root=self.store).max_store_bytes, 5 * 1024**3)
+        self.assertEqual(load(options, data_root=legacy.data_root), legacy)
         for age in (True, 0, 3651, "60"):
             with self.assertRaises(ValueError):
                 Config(self.root / "invalid", max_report_age_days=age)
         with self.assertRaises(ValueError):
             Config(self.root / "invalid", cache_rotation_enabled=1)
+
+    def test_cache_limits_can_be_overridden_independently(self):
+        options = self.root / "cache.toml"
+        for overrides, expected in (
+            ("max_store_reports=700", (100, 10 * 1024**3, 700)),
+            ("max_report_age_days=60", (60, 10 * 1024**3, 1000)),
+            ("max_store_bytes=8589934592", (100, 8 * 1024**3, 1000)),
+            ("max_report_age_days=60\nmax_store_bytes=8589934592\nmax_store_reports=800",
+             (60, 8 * 1024**3, 800)),
+        ):
+            with self.subTest(overrides=overrides):
+                options.write_text(f"schema=1\ncache_rotation_enabled=true\n{overrides}\n")
+                cfg = load(options, data_root=self.store)
+                self.assertEqual((cfg.max_report_age_days, cfg.max_store_bytes, cfg.max_store_reports), expected)
+        self.assertFalse(self.store.exists())
 
     def test_cli_cache_lifecycle_commands_forward_exact_plan_and_disabled_config(self):
         enabled = Config(self.store, cache_rotation_enabled=True)
