@@ -113,11 +113,13 @@ def _origin(url):
     return url.scheme, url.hostname, url.port if url.port is not None else (443 if url.scheme == "https" else 80)
 
 
-def library_path(home, url):
+def library_path(home, url, short_paths=None):
     """Return a library-relative URL path, or None for another site or route."""
     try:
         if url.username is not None or _origin(url) != _origin(home):
             return None
+        if short_paths and url.path in short_paths:
+            return short_paths[url.path]
         prefix = unquote(home.path, errors="strict")
         path = unquote(url.path, errors="strict")
     except ValueError:
@@ -148,11 +150,12 @@ def resolve_member(path, reports):
 class StaticLinks:
     """Bounded walk from snapshot entrypoints through local HTML members."""
 
-    def __init__(self, base_url, inventory, read_html):
+    def __init__(self, base_url, inventory, read_html, short_paths=None):
         self.base_url = base_url
         self.home = urlsplit(base_url) if base_url else None
         self.reports = {r["report_id"]: r for r in inventory if r["state"] == "published"}
         self.read_html = read_html
+        self.short_paths = short_paths
         self.gaps = Counter()
         self.pages = self.size = 0
         self.remaining = MAX_REFERENCES
@@ -187,7 +190,7 @@ class StaticLinks:
                 url = urlsplit(urljoin(base, href))
             except ValueError:
                 continue
-            resolved = resolve_member(library_path(self.home, url), self.reports)
+            resolved = resolve_member(library_path(self.home, url, self.short_paths), self.reports)
             if resolved:
                 yield kind, *resolved
 
@@ -205,9 +208,9 @@ class StaticLinks:
                     pending.append(path)
 
 
-def impact(base_url, inventory, victims, read_html):
+def impact(base_url, inventory, victims, read_html, short_paths=None):
     """Find one example per surviving report and outgoing snapshot pair."""
-    scan = StaticLinks(base_url, inventory, read_html)
+    scan = StaticLinks(base_url, inventory, read_html, short_paths)
     outgoing = {row["report_id"]: row for row in victims}
     for row in victims:
         row["referenced_by"] = []

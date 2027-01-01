@@ -78,6 +78,147 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(value['component'], 'codex-report-server'); self.assertNotIn('data_root', value)
             self.assertNotIn('cache_view_tracking', value)
 
+    def test_shortcut_backfills_nested_entrypoint_and_only_followed_get_counts_as_a_view(self):
+        home = "/team%20space/reports/"
+        options = replace(self.options, cache_rotation_enabled=True,
+                          base_url=f"http://fixture.invalid:{self.port}" + home)
+        store = Store(options)
+        folder = self.root / "bundle"
+        nested = folder / "section 1" / "résumé"
+        nested.mkdir(parents=True)
+        (folder / "index.html").write_text("Wrong page")
+        (nested / "index.html").write_text('<img src="chart.svg">')
+        (nested / "chart.svg").write_text("<svg/>")
+        receipt = store.publish(folder, "Summary", entrypoint="section 1/résumé/index.html")
+        key = receipt["report_id"]
+        path = "/r/" + key[:12]
+        self.assertFalse(store.short_links.exists())
+        origin = self.web(options, serialized=True)
+        destination = home + key + "/section%201/r%C3%A9sum%C3%A9/"
+        query = "?mode=print&x=one%20two"
+        with patch.object(Store, "record_view", autospec=True) as view, local_dns(), \
+                patch.object(Store, "records", side_effect=AssertionError("scanned store on GET")):
+            for method in ("GET", "HEAD"):
+                with closing(HTTPConnection("127.0.0.1", self.port, timeout=3)) as client:
+                    client.request(method, path + query, headers={"Host": "other.invalid"})
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 302)
+                    self.assertEqual(response.getheader("Location"), destination + query)
+                    self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                    self.assertEqual(response.read(), b"")
+            receipt["delivery"] = hosting.check_delivery(store, receipt)
+            self.assertEqual(receipt["delivery"]["verified_url"], receipt["url"])
+            short = f"http://fixture.invalid:{self.port}" + path
+            self.assertEqual(receipt["delivery"]["verified_short_url"], short)
+            self.assertEqual(cli.readable(receipt).splitlines()[1], short)
+            self.assertNotIn(receipt["url"], cli.readable(receipt))
+            self.assertEqual(view.call_count, 0)
+            with self.opener.open(origin + path + query, timeout=3) as response:
+                self.assertEqual(response.geturl(), origin + destination + query)
+                self.assertEqual(response.read(), b'<img src="chart.svg">')
+            with self.opener.open(origin + destination + "chart.svg", timeout=3) as response:
+                self.assertEqual(response.read(), b"<svg/>")
+            self.assertEqual(view.call_count, 1)
+        self.assertEqual(store.get(key)["url"], receipt["url"])
+        self.assertEqual(store.get(key)["delivery"], {"state": "unchecked"})
+
+    def test_shortcut_never_rebinds_a_collision_even_after_eviction(self):
+        options = replace(self.options, cache_rotation_enabled=True, max_store_reports=1)
+        store = Store(options)
+        origin = self.web(options)
+        source = self.root / "chart.html"
+        source.write_text("First")
+        # Seed the binding of a previously rotated snapshot without needing
+        # two real manifests with the same 12-character prefix.
+        key = Store(replace(options, data_root=self.root / "other")).publish(source, "Chart")["report_id"]
+        code = key[:12]
+        previous = code + ("a" if key[12] != "a" else "b") * 52
+        with store.locked():
+            retired = {"report_id": previous, "state": "published", "snapshot": {"entrypoint": "index.html"}}
+            self.assertIn("/r/" + code, store.short_paths([retired], bind=True))
+        first = store.publish(source, "Chart")
+        self.assertEqual(first["report_id"], key)
+        extended = key[:16]
+        with local_dns():
+            self.assertTrue(hosting.check_delivery(store, first)["verified_short_url"].endswith("/r/" + extended))
+        with self.opener.open(origin + "/r/" + extended, timeout=3) as response:
+            self.assertEqual(response.read(), b"First")
+        before = {code: previous, extended: key}
+        source.write_text("Next")
+        changed = store.publish(source, "Chart")
+        self.assertNotEqual(changed["report_id"], key)
+        self.assertFalse((store.root / "metadata" / (key + ".json")).exists())
+        for token, owner in before.items():
+            self.assertEqual(store._bindings(token[0])[token], owner)
+            with self.assertRaises(HTTPError) as failure:
+                self.opener.open(origin + "/r/" + token, timeout=3)
+            with failure.exception as response:
+                self.assertEqual(response.code, 404)
+                self.assertIn(b"Report unavailable", response.read())
+        source.write_text("First")
+        self.assertEqual(store.publish(source, "Chart")["report_id"], key)
+        self.assertIn("/r/" + extended, store.short_paths([store.record(key)]))
+        store.delete(key)
+        with self.assertRaises(HTTPError) as failure:
+            self.opener.open(origin + "/r/" + extended, timeout=3)
+        self.assertEqual(failure.exception.code, 404)
+        failure.exception.close()
+
+    def test_shortcut_refuses_unissued_names_unsafe_bindings_and_misdirected_get(self):
+        report = self.publish()
+        origin = self.web()
+        key = report["report_id"]
+        code = key[:12]
+        path = "/r/" + code
+        for route in (path[:-1], path + "/", path + "/index.html", path + "0000", "/r/" + key,
+                      path.upper(), "/r/%2e%2e", "/r/" + "0" * 12):
+            with self.assertRaises(HTTPError) as failure:
+                self.opener.open(origin + route, timeout=3)
+            self.assertEqual(failure.exception.code, 404)
+            failure.exception.close()
+        for destination in ("another.html", key + "/?other=1", key + "/#other"):
+            with local_dns(), patch.object(Store, "short_target", return_value=destination):
+                result = hosting.check_delivery(self.store, report)
+                self.assertEqual(result["state"], "verified")
+                self.assertNotIn("verified_short_url", result)
+        binding = self.store.short_links / (code[0] + ".json")
+        binding.write_text("invalid")
+        with self.store.locked():
+            self.assertEqual(self.store.rebuild()["short_links"], "unavailable")
+        self.assertEqual(binding.read_text(), "invalid")
+        binding.unlink()
+        with self.store.locked():
+            self.assertEqual(self.store.rebuild()["short_links"], "unavailable")
+        self.assertFalse(binding.exists())
+        self.assertIn({"state": "short_links_unavailable"}, self.store.doctor()["gaps"])
+        other = self.root / "other"
+        other.write_text(json.dumps(key))
+        binding.symlink_to(other)
+        with self.assertRaises(HTTPError) as failure:
+            self.opener.open(origin + path, timeout=3)
+        self.assertEqual(failure.exception.code, 404)
+        failure.exception.close()
+        with local_dns():
+            result = hosting.check_delivery(self.store, report)
+            self.assertEqual(result["state"], "verified")
+            self.assertNotIn("verified_short_url", result)
+        self.assertEqual(other.read_text(), json.dumps(key))
+
+    def test_no_shortcuts_without_a_listed_library(self):
+        report = self.publish()
+        options = replace(self.options, catalog_enabled=False)
+        origin = self.web(options)
+        self.assertFalse(self.store.short_links.exists())
+        with self.assertRaises(HTTPError) as failure:
+            self.opener.open(origin + "/r/" + report["report_id"][:12], timeout=3)
+        with failure.exception as error:
+            self.assertEqual(error.code, 404)
+            self.assertNotIn(b"Browse the report library", error.read())
+        with local_dns():
+            result = hosting.check_delivery(Store(options), report)
+            self.assertEqual(result["state"], "verified")
+            self.assertNotIn("verified_short_url", result)
+
     def test_cache_view_tracking_records_only_successful_registered_entrypoint_gets(self):
         options = replace(self.options, cache_rotation_enabled=True)
         store = Store(options)
@@ -378,6 +519,22 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(index.read_bytes(), current)
         self.assertEqual(self.store.doctor()["catalog"], "current")
 
+    def test_prior_library_layout_measures_only_listed_reports_without_modifying_the_index(self):
+        first = self.publish()
+        host = self.web()
+        self.store.publish(self.root / "export", "Second report", project="Unlisted")
+        index = self.store.root / "public/index.html"
+        previous = catalog.render([first]).replace(b'<meta name="report-library" content="2">', b"")
+        index.write_bytes(previous)
+        with patch.object(Store, "records", side_effect=AssertionError("read private inventory")), local_dns():
+            with self.opener.open(host + "/reports/", timeout=3) as response:
+                page = response.read().decode()
+            self.assertIn(f'{first["byte_count"]} B / 5 GiB', page)
+            self.assertIn('aria-valuetext="1 / 1,000"', page)
+            self.assertNotIn("Second report", page)
+            self.assertEqual(hosting.inspect_hosting(self.options)["state"], "verified")
+        self.assertEqual(index.read_bytes(), previous)
+
     def test_hosting_check_is_generic_http_without_tailscale_or_tmux(self):
         self.publish(); self.web()
         with local_dns(), patch('subprocess.run', side_effect=AssertionError('no external command')):
@@ -416,7 +573,13 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(first['server']['state'], 'running')
             self.assertFalse(first['server']['reused'])
             self.assertEqual(first['delivery']['state'], 'verified')
-            second = call('report_publish', {'source': str(source), 'title': 'On-demand report'})['structuredContent']
+            short = f"http://fixture.invalid:{self.port}/r/" + first["report_id"][:12]
+            self.assertEqual(first["delivery"]["verified_short_url"], short)
+            result = call('report_publish', {'source': str(source), 'title': 'On-demand report'})
+            second = result['structuredContent']
+            self.assertEqual(result["content"][0]["text"].splitlines()[1], short)
+            self.assertEqual(second["delivery"]["verified_short_url"], short)
+            self.assertEqual(first["url"], second["url"])
             self.assertTrue(second['server']['reused'])
             self.assertEqual(second['server']['pid'], first['server']['pid'])
             self.assertEqual(second['report_id'], first['report_id'])
@@ -427,6 +590,7 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(restored['server']['state'], 'running')
             self.assertFalse(restored['server']['reused'])
             self.assertEqual(restored['delivery']['state'], 'verified')
+            self.assertEqual(restored["delivery"]["verified_short_url"], short)
             self.assertTrue(Path(first['snapshot_path']).is_dir())
 
     @unittest.skipUnless(shutil.which('tmux'), 'tmux control is optional')

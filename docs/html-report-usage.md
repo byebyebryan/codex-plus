@@ -80,10 +80,17 @@ codex-plus-report get FULL_REPORT_ID --check-delivery
 codex-plus-report doctor --check-hosting
 ```
 
-Use the **report link** (`url`) to share an exact snapshot. Open the **library**
-(`catalog_url`, usually `/reports/`) to find other work on this host. A
-**project link** (`project_url`) opens the current reports for one label.
+Share **`delivery.verified_short_url`** when the checked receipt includes it.
+Otherwise share the verified **`url`**. Both open the exact snapshot. The
+full `url` remains the base for links to individual files in the bundle.
+Open the **library** (`catalog_url`, usually `/reports/`) to find other work
+on this host. A **project link** (`project_url`) opens the current reports
+for one label.
 
+- **Storage and Reports** show the total size of published files and the
+  number of published snapshots against this store's configured limits.
+  The gauges stay constant while you search or filter. Run `doctor` to
+  check reservations, pending cleanup and metadata capacity separately.
 - **Latest reports** shows the newest publications across projects, grouped
   by UTC day, 18 at a time. Select a project beside a title or use the
   directory. Sort the directory by name, latest activity or report count.
@@ -100,6 +107,27 @@ Reuse the same project label, including capitalization, across sessions. A
 repository name is a convenient default. A missing project shows zero matches.
 `#uncategorized=1` selects unlabeled reports even if a project is also named
 `Uncategorized`. Each host has its own library.
+
+### Short report links
+
+With the built-in server and library enabled, a link such as
+`http://library.example:8787/r/42bc5fd60a31` redirects to the registered
+start page. This works even when the page lives several directories inside
+the export. The browser displays the full URL after the redirect, so relative
+links, images and stylesheets still resolve from that page. Query parameters
+and fragments travel with the link.
+
+MCP checks delivery on publish by default. For an earlier report, use
+`report_get` with `check_delivery=true` or run the `get` command above.
+The readable result shows the verified short address when available.
+The JSON receipt keeps the full URL and report ID. Unchecked inventory
+reads make no network requests. Always use the full ID for owner commands.
+
+On upgrade, restart the owned report server once to enable the route and
+register existing reports. Static hosting and earlier servers can keep
+serving ordinary snapshot links. The short address expires with the report.
+Keep the private `short-links/` directory with store backups so previously
+issued names stay reserved across removals and restores.
 
 ### Link back from a new report
 
@@ -254,6 +282,11 @@ publishes may evict reports under the same rules. Read the preview again if the
 digest changed. The four report MCP tools stay the same; when the
 selected config enables cache rotation, `report_publish` is marked destructive.
 MCP has no cache lifecycle tools.
+
+**Rolling back from preview.41 to preview.40** preserves snapshots and the
+active cache. Set all three limits explicitly before changing versions.
+Keep the shortcut registry. A preview.40 server serves the full URLs and
+its earlier index. Short links work again when the newer server returns.
 
 **Rolling back from preview.40 to preview.39** keeps the same catalog,
 snapshot URLs and active cache. Select the verified previous package.

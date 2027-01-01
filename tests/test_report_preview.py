@@ -80,6 +80,25 @@ class ActivePreviewTests(unittest.TestCase):
         self.assertNotIn(str(self.root), json.dumps(result))
         self.assertNotIn("other.example", json.dumps(result))
 
+    def test_preview_follows_issued_local_shortcuts_without_guessing_or_writing(self):
+        self.store = Store(replace(self.config, base_url="http://example.org/library/"))
+        first = self.publish("Earlier", 0, entry="part/first.html")
+        with self.store.locked():
+            self.store.rebuild(serving=True)
+        short = "/r/" + first["report_id"][:12]
+        linked = self.publish("Reference", 4, f'<a href="{short}?print=1#text">Read</a>')
+        self.publish("Other", 5, f'<a href="http://other.example{short}">Foreign</a>'
+                     f'<a href="{short}0000">Unissued</a>')
+        before = self.tree()
+        preview = self.store.preview_rotation(as_of=instant(11))
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(preview["impact"]["affected_pairs"], 1)
+        self.assertEqual(preview["victims"][0]["referenced_by"][0]["report_id"], linked["report_id"])
+        (self.store.short_links / (first["report_id"][0] + ".json")).unlink()
+        incomplete = self.store.preview_rotation(as_of=instant(11))
+        self.assertEqual(incomplete["impact"]["state"], "partial")
+        self.assertEqual(incomplete["impact"]["gaps"], {"short_links_unavailable": 1})
+
     def test_capacity_matches_next_publication_and_does_not_touch_recency(self):
         first = self.publish("Keep", 0)
         second = self.publish("Old", 1, extra={"chart.png": "image"})

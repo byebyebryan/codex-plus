@@ -92,6 +92,28 @@ class PortableExportTests(unittest.TestCase):
                     raw = archive.read(f"originals/{rid}/{name}") if name in row["offline_files"] else view
                     self.assertEqual(hashlib.sha256(raw).hexdigest(), digest["sha256"])
 
+    def test_only_issued_included_local_shortcuts_relocate_to_the_registered_entrypoint(self):
+        self.store = Store(replace(self.config, base_url="http://example.org/reports/"))
+        first = self.publish("First", "chart", name="nested/a b/index.html")
+        unselected = self.publish("Other", "not included")
+        key = first["report_id"]
+        local, other = ("/r/" + row["report_id"][:12] for row in (first, unselected))
+        with self.store.locked():
+            self.store.rebuild(serving=True)
+        raw = (f'<a href="{local}?x=3#part">Saved</a><a href="http://other.example{local}">Off-site</a>'
+               f'<a href="{local}abcd">Unknown</a><a href="{other}">Online</a>')
+        main = self.publish("Main", raw)["report_id"]
+        before = self.tree()
+        self.store.export(main, self.output, include=[key])
+        self.assertEqual(self.tree(), before)
+        with zipfile.ZipFile(self.output) as archive:
+            page = archive.read(f"reports/{main}/index.html").decode()
+            self.assertIn(f'href="../{key}/nested/a%20b/index.html?x=3#part"', page)
+            self.assertIn(f'href="http://other.example{local}"', page)
+            self.assertIn(f'href="http://example.org{local}abcd"', page)
+            self.assertIn(f'href="http://example.org{other}"', page)
+            self.assertEqual(archive.read(f"originals/{main}/index.html").decode(), raw)
+
     def test_only_selected_reports_are_saved_and_unselected_references_stay_online(self):
         first = self.publish("First", "not selected")
         key = first["report_id"]

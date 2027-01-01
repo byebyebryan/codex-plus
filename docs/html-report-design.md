@@ -94,6 +94,38 @@ offers a way back from a missing report. External hosts own their routes.
 When listing is disabled, a minimal landing page and direct report links
 remain available without advertising the library.
 
+### Library usage and short links
+
+The header meters use the same published records as the directory. The
+publisher sums manifest file sizes and counts reports before any browser
+filtering. A compatible older index supplies the complete list of entries
+to display. The server reads sizes only for those exact registered entries
+and omits the meters if it cannot confirm them all. A current index requires
+no metadata reads for display.
+
+The built-in server reserves `/r/<code>` for listed libraries. Server startup
+registers existing reports. Later catalog rebuilds register new ones under
+the publication lock. Codes start at 12 lowercase hexadecimal digits of the
+snapshot ID and extend by four digits on a collision. An existing binding
+always wins. If no shorter name is available the full link still works.
+Private registry files group bindings by the first digit to bound lookup
+and batch the initial writes. They retain only codes and IDs, including
+reservations for removed reports. A missing or damaged group requires a
+known-good backup. The server never guesses an owner from the current list.
+
+A shortcut GET or HEAD checks the binding, published state and registered
+entrypoint, then sends a temporary, non-cacheable redirect to a path on this
+server. The configured library prefix and escaped entrypoint determine the
+path. A shortcut creates no view receipt. The resulting entrypoint GET
+follows the existing view rules. Cache previews and portable exports resolve
+only known, same-origin shortcuts among the selected snapshots.
+
+The publisher verifies the full entrypoint bytes and accepts a short link
+only when a separate GET returns a single 302 destination matching that
+exact path. The check follows no shortcut redirects and shares the original
+timeout. A failure leaves the full verification result intact. The private
+registry is outside the public tree and the snapshot identity.
+
 ## Components and ownership
 
 ```mermaid
@@ -217,6 +249,7 @@ Published copies always go into a durable per-user store under
       index.html
       assets/...
   metadata/                  # private publication records
+  short-links/               # private name reservations on a built-in library
   staging/                   # incomplete copies, never served
 ```
 

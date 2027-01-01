@@ -22,7 +22,7 @@ records[1].update(project="Uncategorized")
 records[2].update(project="North & South + 原型", title="Survey <strong>test</strong>",
                   expires_at="2031-01-01T00:00:00+00:00")
 records[3].update(project="x"*128, title="y"*256)
-print(render(records, max_age_days=14).decode())
+print(render(records, max_age_days=14, usage=(7 * 1024**3, 10 * 1024**3, 1000)).decode())
 `], {cwd: path.resolve(__dirname, '..')});
 
 async function check(engine) {
@@ -44,6 +44,17 @@ async function check(engine) {
       return page;
     }
     const page = await open(true);
+    async function checkUsage(tab) {
+      const meters = tab.getByRole('meter');
+      assert.deepEqual(await meters.evaluateAll(list => list.map(m =>
+        [m.getAttribute('aria-label'), m.value, m.max, m.getAttribute('aria-valuetext')])),
+        [['Storage', 7 * 1024**3, 10 * 1024**3, '7 GiB / 10 GiB'], ['Reports', 45, 1000, '45 / 1,000']]);
+      for (const m of await meters.all()) {
+        assert(await m.isVisible());
+        assert((await m.boundingBox()).height >= 4);
+      }
+    }
+    await checkUsage(page);
     const items = page.locator('.entry .title');
     const project = page.locator('#project');
     const query = page.locator('#search');
@@ -100,8 +111,9 @@ async function check(engine) {
     assert.equal(await items.first().innerText(), 'Survey <strong>test</strong>');
     assert(await page.locator('.expires').isVisible());
     await project.selectOption('p:' + 'x'.repeat(128));
-    for (const width of [320, 390, 752, 753, 920, 940, 1400]) {
+    for (const width of [320, 390, 752, 753, 920, 940, 1056, 1057, 1400]) {
       await page.setViewportSize({width, height: 840});
+      await checkUsage(page);
       assert.equal(await project.isVisible(), width <= 752);
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     }
@@ -113,6 +125,7 @@ async function check(engine) {
     assert.equal(page.url(), root + '#project=garden');
 
     const plain = await open(false);
+    await checkUsage(plain);
     assert.deepEqual((await plain.locator('.title').evaluateAll(all => all.map(a => a.href))).sort(),
                      expected.slice().sort());
     await plain.locator('#projects a[data-key="p:garden"]').click();

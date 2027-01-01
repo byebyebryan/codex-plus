@@ -33,6 +33,8 @@ MAX_CATALOG = (MAX_IDENTITIES + 1) * 64 * 1024
 MAX_EXPIRY_BATCH = 200
 MAX_EXPORT_REPORTS = 32
 MAX_EXPORT_FILES = 10_000
+SHORT_CODE = re.compile(r"[0-9a-f]{12}(?:[0-9a-f]{4}){0,12}")
+SHORT_GROUPS = "0123456789abcdef"
 OWNER = {"schema": 1, "component": "codex-plus-report"}
 CACHE_OWNER = {**OWNER, "schema": 2}
 ACTIVATING_OWNER = {**CACHE_OWNER, "phase": "activating"}
@@ -232,6 +234,7 @@ class Store:
         self.root = config.data_root
         self.marker = self.root / "store.json"
         self.cache_operation = self.root / "cache-operation.json"
+        self.short_links = self.root / "short-links"
 
     def initialized(self):
         if not self.root.exists():
@@ -374,10 +377,113 @@ class Store:
         if observed != expected:
             raise ValueError("published snapshot integrity differs; it was not overwritten")
 
+    @staticmethod
+    def _short_code(key, bindings):
+        for length in range(12, 64, 4):
+            code = key[:length]
+            if bindings.get(code, key) == key:
+                return code
+        return None
+
+    def _enable_short_links(self):
+        # Install a complete set together. A missing group in an existing
+        # registry is lost history, never an empty namespace to reassign.
+        no_links(self.short_links)
+        with tempfile.TemporaryDirectory(dir=self.root, prefix=".write-links-") as parent:
+            stage = Path(parent) / "short-links"
+            stage.mkdir(mode=0o700)
+            for digit in SHORT_GROUPS:
+                atomic_bytes(stage / (digit + ".json"), b"{}")
+            stage.rename(self.short_links)
+            sync_directory(self.root)
+
+    def _bindings(self, digit):
+        # Batch by first digit so a backfill needs at most 16 updates and
+        # each HTTP lookup reads just one bounded private file.
+        bindings = read_json(self.short_links / (digit + ".json"))
+        if not isinstance(bindings, dict):
+            raise ValueError("invalid report shortcut registry")
+        for code, key in bindings.items():
+            if (not SHORT_CODE.fullmatch(code) or not code.startswith(digit)
+                    or not identity(key).startswith(code) or self._short_code(key, bindings) != code):
+                raise ValueError("invalid report shortcut binding")
+        return bindings
+
+    def short_paths(self, records, *, bind=False):
+        """Index only exact issued names for the selected published reports."""
+        if not self.config.catalog_enabled or not self.short_links.exists():
+            return {}
+        owned_directory(self.short_links)
+        paths, groups, changed = {}, {}, set()
+        for record in records:
+            if record["state"] != "published":
+                continue
+            key = record["report_id"]
+            digit = key[0]
+            if digit not in groups:
+                groups[digit] = self._bindings(digit)
+            bindings = groups[digit]
+            code = self._short_code(key, bindings)
+            if code is None:
+                continue
+            if code not in bindings:
+                if not bind:
+                    continue
+                # Bind once under the publication lock. Rotation can reap
+                # the record, so an issued name must outlive that record.
+                bindings[code] = key
+                changed.add(digit)
+            paths["/r/" + code] = key + "/" + record["snapshot"]["entrypoint"]
+        for digit in sorted(changed):
+            data = canonical(groups[digit])
+            if len(data) > MAX_RECORD:
+                raise ValueError("report shortcut registry is full")
+            atomic_bytes(self.short_links / (digit + ".json"), data)
+        return paths
+
+    def short_target(self, code):
+        """Resolve a shortcut without scanning the store or trusting saved URLs."""
+        if not self.config.catalog_enabled or not SHORT_CODE.fullmatch(code):
+            raise ValueError("report shortcuts are disabled")
+        with self.locked(read_only=True) as exists:
+            if not exists:
+                raise FileNotFoundError("missing report store")
+            owned_directory(self.short_links)
+            key = self._bindings(code[0]).get(code)
+            if key is None:
+                raise ValueError("unknown report shortcut")
+            record = self.record(key)
+            if record["state"] != "published":
+                raise ValueError("unavailable report shortcut")
+            target = self.root / "public" / key / record["snapshot"]["entrypoint"]
+            no_links(target)
+            if not target.is_file():
+                raise FileNotFoundError("missing report entrypoint")
+            return catalog.relative_url(self.flatten(record))
+
+    def _usage(self, records):
+        return sum(map(rotation.byte_count, records)), self.config.max_store_bytes, self.config.max_store_reports
+
     def _catalog_bytes(self, records):
-        published = [self.flatten(r) for r in records if r["state"] == "published"]
+        published = [r for r in records if r["state"] == "published"]
         days = self.config.max_report_age_days if self.config.cache_rotation_enabled else None
-        return catalog.render(published, self.config.catalog_enabled, max_age_days=days)
+        return catalog.render([self.flatten(r) for r in published], self.config.catalog_enabled,
+                              max_age_days=days, usage=self._usage(published))
+
+    def _previous_usage(self, entries):
+        # Old indexes omit sizes. Only total the manifests of explicitly
+        # listed links. Never enumerate the registry to reconstruct a page.
+        def listed():
+            for entry in entries:
+                record = self.record(entry["report_id"])
+                if record["state"] != "published" or record["snapshot"]["entrypoint"] != entry["entrypoint"]:
+                    raise ValueError("previous index no longer matches the store")
+                yield record
+
+        try:
+            return self._usage(listed())
+        except (OSError, ValueError):
+            return None
 
     def previous_catalog_view(self):
         """Recognize an earlier publisher's index without taking a write lock."""
@@ -390,18 +496,29 @@ class Store:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_RECORD:
                 return None
-            if not stream.peek(len(catalog.PREVIOUS_HEAD)).startswith(catalog.PREVIOUS_HEAD):
+            heads = (catalog.PREVIOUS_HEAD, catalog.LIBRARY_V1_HEAD)
+            if not stream.peek(max(map(len, heads))).startswith(heads):
                 return None
             data = stream.read(MAX_RECORD + 1)
         if len(data) != info.st_size:
             return None
         days = self.config.max_report_age_days if self.config.cache_rotation_enabled else None
-        return catalog.previous_view(data, max_age_days=days)
+        return catalog.previous_view(data, max_age_days=days, measure=self._previous_usage)
 
-    def rebuild(self):
-        atomic_bytes(self.root / "public/index.html", self._catalog_bytes(self.records()))
+    def rebuild(self, *, serving=False):
+        records = self.records()
+        atomic_bytes(self.root / "public/index.html", self._catalog_bytes(records))
         atomic_bytes(self.root / "catalog.json", canonical({"schema": 1, "updated_at": timestamp(), "enabled": self.config.catalog_enabled}))
-        return {"state": "updated" if self.config.catalog_enabled else "disabled"}
+        result = {"state": "updated" if self.config.catalog_enabled else "disabled"}
+        # Only the built-in host enables this route. A shortcut failure must
+        # never hold up a committed publication or require cache recovery.
+        try:
+            if serving and self.config.catalog_enabled and not self.short_links.exists():
+                self._enable_short_links()
+            self.short_paths(sorted(records, key=lambda r: (r["created_at"], r["report_id"])), bind=True)
+        except (OSError, ValueError):
+            result["short_links"] = "unavailable"
+        return result
 
     def catalog_result(self):
         try:
@@ -785,7 +902,14 @@ class Store:
             victims.append({**row, "title": record["snapshot"]["title"], "project": record["snapshot"].get("project"),
                             "eligible_at": rotation.eligible_at(record, self.config.max_report_age_days),
                             "source_status": self._source_status(record)})
-        impact = rotation.impact(self.config.base_url, inventory, victims, self._preview_html)
+        try:
+            shortcuts = self.short_paths(inventory) if victims else {}
+        except (OSError, ValueError):
+            shortcuts = None
+        impact = rotation.impact(self.config.base_url, inventory, victims, self._preview_html, shortcuts)
+        if shortcuts is None:
+            impact["state"] = "partial"
+            impact["gaps"]["short_links_unavailable"] = 1
         if victims:
             with self.locked(read_only=True, create=False) as exists:
                 if not exists or read_json(self.marker) != CACHE_OWNER:
@@ -1030,6 +1154,7 @@ class Store:
 
     def _write_export(self, target, records):
         manifest = {"schema": 1, "reports": []}
+        shortcuts = self.short_paths(records.values())
         with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("index.html", catalog.portable_index(records.values()))
             for key, record in records.items():
@@ -1048,7 +1173,7 @@ class Store:
                         if read_file(source, info["bytes"], buf) != info:
                             raise ValueError("exported page differs from its manifest")
                         raw = buf.getvalue()
-                        page = catalog.portable_page(raw, self.config.base_url, key, name, records)
+                        page = catalog.portable_page(raw, self.config.base_url, key, name, records, shortcuts)
                         if page != raw:
                             archive.writestr("originals/" + key + "/" + name, raw)
                             changed[name] = {"sha256": hashlib.sha256(page).hexdigest(), "bytes": len(page)}
@@ -1235,6 +1360,13 @@ class Store:
                  if r["state"] == "published" and not (self.root / "public" / r["report_id"]).is_dir()]
         if cache:
             gaps.extend(self._view_gaps(records))
+        if self.short_links.exists() or self.short_links.is_symlink():
+            try:
+                owned_directory(self.short_links)
+                for digit in SHORT_GROUPS:
+                    self._bindings(digit)
+            except (OSError, ValueError):
+                gaps.append({"state": "short_links_unavailable"})
         public = self.root / "public"
         for path in public.iterdir() if public.exists() else []:
             if path.name != "index.html" and not path.name.startswith(".write-") and path.name not in known:

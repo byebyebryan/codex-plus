@@ -24,7 +24,7 @@ import uuid
 from ..context import report_session
 from . import VERSION, catalog
 from .config import absolute_path, config_path, load
-from .store import Store, canonical, no_links, owned_directory, process_birth
+from .store import SHORT_CODE, Store, canonical, no_links, owned_directory, process_birth
 
 SESSION = "codex-report-server"
 OWNER_OPTION = "@codex_report_server_owner"
@@ -103,7 +103,7 @@ def make_server(config, *, port=None, instance=None):
             # Keep invalid paths, other routes and non-listing hosts generic.
             # A missing snapshot carries no trusted title, project or removal cause.
             if (code != 404 or not config.catalog_enabled or self.command not in ('GET', 'HEAD')
-                    or self._entrypoint_route() is None):
+                    or (self._entrypoint_route() is None and self._short_route() is None)):
                 return super().send_error(code, message, explain)
             detail = ("It may have left the cache, or the link may be incomplete."
                       if cache_view_tracking else "Check the link or look for another version.")
@@ -115,6 +115,12 @@ def make_server(config, *, port=None, instance=None):
             self.end_headers()
             if self.command != 'HEAD':
                 self.wfile.write(body)
+
+        def _short_route(self):
+            if not config.catalog_enabled or not self.path.startswith('/r/'):
+                return None
+            code = self.path.partition('?')[0][3:]
+            return code if SHORT_CODE.fullmatch(code) else None
 
         def _entrypoint_route(self):
             try:
@@ -200,6 +206,22 @@ def make_server(config, *, port=None, instance=None):
                 self.send_header('Content-Length', '0')
                 self.end_headers()
                 return None
+            code = self._short_route()
+            if code:
+                try:
+                    destination = home + store.short_target(code)
+                except (OSError, ValueError):
+                    self.send_error(404, 'Report not found')
+                    return None
+                query = urlsplit(self.path).query
+                if query:
+                    destination += '?' + query
+                self.send_response(302)
+                self.send_header('Location', destination)
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return None
             if path == prefix + '_server-health':
                 value = {'schema': 1, 'component': SESSION, 'version': VERSION,
                          'instance': token, 'fingerprint': fingerprint(config)}
@@ -213,7 +235,7 @@ def make_server(config, *, port=None, instance=None):
                 self.translate_path(self.path)
                 if path in (prefix, prefix + "index.html"):
                     # Earlier, still-connected publishers can replace the index.
-                    # Adapt only that page, never snapshot files or private records.
+                    # Adapt only that page, preserving its public membership.
                     page = store.previous_catalog_view()
                     if page is not None:
                         self.send_response(200)
@@ -259,7 +281,7 @@ def make_server(config, *, port=None, instance=None):
     server = server_type((bind, configured_port if port is None else port), Handler)
     try:
         with store.locked():
-            store.rebuild()
+            store.rebuild(serving=True)
     except BaseException:
         server.server_close(); raise
     return server

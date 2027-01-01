@@ -8,8 +8,10 @@ description: Use for requested HTML or browser reports, and for finished results
 For a browser report, finish the handoff in the same turn. Create and check the
 export, publish to the configured destination when the task or standing guidance
 authorizes its content and audience, and verify delivery. In the first final
-answer, give the main finding and link the exact `url` from the publish receipt
-using a descriptive Markdown link. Use that URL for identical snapshot reuse too.
+answer, give the main finding and use a descriptive Markdown link to the exact
+snapshot URL from the publish receipt. Prefer `delivery.verified_short_url`
+when present. Otherwise link the exact `url` from the publish receipt. Follow
+the same rule for identical snapshot reuse. Never shorten a report ID yourself.
 
 A request for HTML sets the format. Determine audience and publication
 permission from the task and applicable guidance. For local-only work, deliver

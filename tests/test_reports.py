@@ -179,6 +179,31 @@ class ReportTests(unittest.TestCase):
         for private in ("14 days", "demo", "Example", "<script", 'id="projects"'):
             self.assertNotIn(private, disabled)
 
+    def test_library_usage_counts_published_bytes_and_uses_configured_limits(self):
+        cache = Store(config.Config(self.root / "usage", self.options.base_url,
+                                    cache_rotation_enabled=True, max_store_reports=2,
+                                    max_store_bytes=3 * 1024**3, max_bundle_bytes=1024))
+        index = cache.root / "public/index.html"
+        with cache.locked():
+            cache.rebuild()
+        empty = index.read_text()
+        self.assertIn("0 B / 3 GiB", empty)
+        self.assertIn("0 / 2", empty)
+        first, second = [cache.publish(self.bundle, title) for title in ("First", "Second")]
+        full = index.read_text()
+        size = first["byte_count"] + second["byte_count"]
+        self.assertIn(f'max="{3 * 1024**3}" value="{size}"', full)
+        self.assertIn('max="2" value="2"', full)
+        self.assertIn(f'aria-label="Storage" aria-valuetext="{size} B / 3 GiB"', full)
+        cache.delete(first["report_id"])
+        reduced = index.read_text()
+        self.assertIn(f'{second["byte_count"]} B / 3 GiB', reduced)
+        self.assertIn('aria-label="Reports" aria-valuetext="1 / 2"', reduced)
+        self.assertNotIn('Published report usage', catalog.render([], False, usage=(0, 100, 4)).decode())
+        example = catalog.render([], usage=(int(7.625 * 1024**3), 10 * 1024**3, 1000)).decode()
+        self.assertIn("7.63 GiB / 10 GiB", example)
+        self.assertIn("0 / 1,000", example)
+
     def test_project_views_are_stable_across_snapshots_and_disabled_when_unconfigured(self):
         first = self.publish(project='demo')
         (self.bundle / 'index.html').write_text('<h1>Later result</h1>')

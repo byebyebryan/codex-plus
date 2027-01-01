@@ -15,7 +15,8 @@ explicit exceptions, local-only output and ordinary short answers.
 
 The portable skill owns the handoff. For authorized browser delivery, verify
 the exact snapshot through the existing publisher and return its receipt URL in
-the first final answer. Match the full link to the receipt for that operation.
+the first final answer. Match the exact verified short or full link to the
+receipt for that operation.
 A successful publish call, catalog entry or local HTML artifact supplies only
 part of the evidence. A failed delivery should explain what was saved and what
 remains available.

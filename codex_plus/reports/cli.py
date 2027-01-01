@@ -38,7 +38,8 @@ def readable(value):
         return "\n".join(lines)
     if "publication" in value:
         status = value["publication"]
-        output = [f'{value["title"]} ({status})', value.get("url") or "Hosting is unconfigured; the report is stored locally."]
+        url = value["delivery"].get("verified_short_url") or value.get("url")
+        output = [f'{value["title"]} ({status})', url or "Hosting is unconfigured; the report is stored locally."]
         if value["delivery"]["state"] == "unavailable":
             output.append(value["delivery"]["detail"])
         if value.get("server", {}).get("state") == "unavailable":

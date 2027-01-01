@@ -22,6 +22,8 @@ or footer. Keep standalone and full-screen layouts intact. Publication stores an
 immutable snapshot independently of agent/client lifetime; changed output gets a
 new URL and unchanged output is reused. For authorized browser delivery, check
 the publish receipt and link its exact snapshot URL in the first final answer.
+Prefer delivery.verified_short_url when present. Otherwise use the verified
+url. Never construct a shortcut by truncating the report ID.
 Stored output, verified HTTP delivery and browser acceptance are separate facts.
 Reports are durable by default when cache rotation is disabled. Set expires_at
 only when the user explicitly authorizes temporary storage. Include the
@@ -48,7 +50,7 @@ def definitions(cache_rotation_enabled=False):
                   "least-recently-used reports to meet quotas; inspect retention and rotation in the receipt.") \
         if cache_rotation_enabled else ""
     tools = [
-        ("report_publish", "When cache rotation is disabled, reports are durable by default. Set expires_at only with explicit user authorization for temporary storage; the deadline makes that snapshot eligible for owner-scheduled cleanup and does not authorize cleanup. Start or reuse shared tmux HTTP hosting when configured, then return independent server/delivery/catalog receipts. Leave the server running; do not open a browser." + cache_note,
+        ("report_publish", "When cache rotation is disabled, reports are durable by default. Set expires_at only with explicit user authorization for temporary storage; the deadline makes that snapshot eligible for owner-scheduled cleanup and does not authorize cleanup. Start or reuse shared tmux HTTP hosting when configured, then return independent server/delivery/catalog receipts. Share delivery.verified_short_url when present. Leave the server running; do not open a browser." + cache_note,
          {"source": string(4096), "title": string(256), "entrypoint": string(4096), "project": string(128), "check_delivery": {"type": "boolean"}, "expires_at": string(64)}, ["source", "title"]),
         ("report_get", "Inspect a selected local report and optionally verify its HTTP entrypoint bytes. This does not prove desktop rendering or open a browser.",
          {"report_id": string(64), "check_delivery": {"type": "boolean"}}, ["report_id"]),

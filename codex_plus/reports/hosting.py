@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+from http.client import HTTPException
 import json
 import socket
 import subprocess
 import time
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler, Request
 
+from . import catalog
 from .config import config_path, load
 from .store import CHUNK, MAX_CATALOG, Store, read_file, timestamp
 
@@ -25,6 +27,16 @@ class NoRedirect(HTTPRedirectHandler):
                 and not new.query and not new.fragment):
             return super().redirect_request(request, fp, code, message, headers, newurl)
         raise ValueError("report delivery redirected instead of returning its entrypoint")
+
+
+class InspectRedirect(HTTPRedirectHandler):
+    """Inspect a shortcut's GET response without following any destination."""
+
+    def http_error_302(self, request, fp, code, message, headers):
+        return fp
+
+    def redirect_request(self, *args):
+        raise ValueError("unexpected report shortcut redirect")
 
 
 def clean_detail(error):
@@ -71,7 +83,7 @@ def verify_http(url, expected, *, timeout=5):
         if total != expected["bytes"] or digest.hexdigest() != expected["sha256"]:
             raise ValueError("HTTP entrypoint bytes do not match the stored report")
         return {**result, "state": "verified", "http_status": 200, "bytes": total, "verified_url": verified_url}
-    except (OSError, ValueError, TimeoutError) as error:
+    except (OSError, ValueError, HTTPException) as error:
         return {**result, "state": "unavailable", "detail": clean_detail(error)}
 
 
@@ -86,7 +98,27 @@ def check_delivery(store, receipt, *, timeout=5):
     if record["state"] != "published":
         return {"state": "unavailable", "detail": "report is not published"}
     expected = record["snapshot"]["files"][record["snapshot"]["entrypoint"]]
-    return verify_http(receipt["url"], expected, timeout=timeout)
+    start = time.monotonic()
+    result = verify_http(receipt["url"], expected, timeout=timeout)
+    home = store.config.base_url
+    if (not home or not home.startswith("http://") or result.get("verified_url") != receipt["url"]
+            or receipt["url"] != home + catalog.relative_url(store.flatten(record))):
+        return result
+    # A previous server or an external static host may serve only the full
+    # address. Never advertise an alias based on a matching prefix alone.
+    try:
+        path = next(iter(store.short_paths([record])), None)
+        remaining = timeout - (time.monotonic() - start)
+        if path and remaining > 0:
+            short = urljoin(home, path)
+            request = Request(short, headers={"User-Agent": "codex-plus-report/1"})
+            with build_opener(ProxyHandler({}), InspectRedirect()).open(request, timeout=remaining) as response:
+                if (response.status == 302
+                        and response.headers.get_all("Location") == [urlsplit(receipt["url"]).path]):
+                    result["verified_short_url"] = short
+    except (OSError, ValueError, HTTPException):
+        pass
+    return result
 
 
 def inspect_hosting(config):

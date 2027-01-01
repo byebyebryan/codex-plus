@@ -20,7 +20,7 @@ SCRIPT = Path(__file__).with_suffix(".js").read_text(encoding="utf-8")
 
 
 # Earlier publishers can remain connected across an independent server upgrade.
-# Only their generated public index is an input to the compatibility view.
+# Only the generated public index determines which entries appear.
 PREVIOUS_HEAD = b'<!doctype html><html lang="en"><head><meta charset="utf-8">'
 
 
@@ -47,6 +47,32 @@ def publication_label(value):
 
 def _count(number, word="report"):
     return f"{number} {word}" + ("" if number == 1 else "s")
+
+
+def _size(size):
+    for power, unit in enumerate(("B", "KiB", "MiB", "GiB", "TiB", "PiB")):
+        scale = 1024 ** power
+        if size < scale * 1024 or unit == "PiB":
+            hundredths = (size * 100 + scale // 2) // scale
+            value = f"{hundredths // 100:,}.{hundredths % 100:02}".rstrip("0").rstrip(".")
+            return f"{value} {unit}"
+
+
+def _usage(count, usage):
+    if usage is None:
+        return ""
+    size, byte_limit, report_limit = usage
+
+    def gauge(label, used, limit, display):
+        detail = f"{display(used)} / {display(limit)}"
+        # Keep the actual totals visible if the owner has lowered a quota.
+        return (f'<label><span>{label}</span><strong>{detail}</strong>'
+                f'<meter min="0" max="{limit}" value="{min(used, limit)}" '
+                f'aria-label="{label}" aria-valuetext="{detail}">{detail}</meter></label>')
+
+    return ('<div class="usage" role="group" aria-label="Published report usage">'
+            + gauge("Storage", size, byte_limit, _size)
+            + gauge("Reports", count, report_limit, lambda n: f"{n:,}") + '</div>')
 
 
 def _row(record, rank):
@@ -99,6 +125,7 @@ _HEAD = """<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <link rel="icon" href="data:,">"""
+LIBRARY_V1_HEAD = (_HEAD + "<title>Report library</title>\n<style>").encode()
 
 
 def message(title, description, home=None):
@@ -155,7 +182,7 @@ class _PortablePage(HTMLParser):
             self.source_line += 1
         self.tags.append((self.line_start + col, self.get_starttag_text(), tag, attrs))
 
-    def render(self, base_url, key, name, reports):
+    def render(self, base_url, key, name, reports, short_paths):
         location = base_url + key + "/" + quote(name)
         base = urljoin(location, self.base or "")
         home = urlsplit(base_url)
@@ -167,7 +194,7 @@ class _PortablePage(HTMLParser):
             if len(raw) > rotation.MAX_URL_CHARS:
                 raise ValueError("HTML reference exceeds export limit")
             url = urlsplit(urljoin(base, raw))
-            library_path = rotation.library_path(home, url)
+            library_path = rotation.library_path(home, url, short_paths)
             member = rotation.resolve_member(library_path, reports)
             if member:
                 dest = "reports/" + member[0] + "/" + member[1]
@@ -204,16 +231,16 @@ class _PortablePage(HTMLParser):
         return "".join(parts).encode()
 
 
-def portable_page(data, base_url, key, name, reports):
+def portable_page(data, base_url, key, name, reports, short_paths=None):
     if not base_url:
         return data
     try:
-        return _PortablePage(data.decode()).render(base_url, key, name, reports)
+        return _PortablePage(data.decode()).render(base_url, key, name, reports, short_paths)
     except (AssertionError, RecursionError, ValueError) as error:
         raise ValueError("cannot relocate links in the selected HTML page") from error
 
 
-def render(records, enabled=True, *, max_age_days=None):
+def render(records, enabled=True, *, max_age_days=None, usage=None):
     if not enabled:
         return message("Reports", "Open a report using its direct link.")
 
@@ -224,12 +251,13 @@ def render(records, enabled=True, *, max_age_days=None):
         age = _count(max_age_days, "day")
         policy = (f"<p>Reports become eligible for removal after {age}. "
                   "Temporary deadlines or storage limits can remove them sooner.</p>")
-    return f"""{_HEAD}<title>Report library</title>
+    return f"""{_HEAD}<title>Report library</title><meta name="report-library" content="2">
 <style>{STYLE}</style></head>
 <body id="top"><a class="skip" href="#feed">Skip to reports</a>
 <header class="mast">
   <div><h1><a href="./">Report library</a></h1>
     <p class="summary">{_count(len(records))} · {_count(projects, "project")}</p></div>
+  {_usage(len(records), usage)}
   <div class="search enhanced" role="search">
     <input id="search" type="search" placeholder="Search by title or project"
       aria-label="Search by title or project" autocomplete="off" spellcheck="false">
@@ -267,15 +295,21 @@ def render(records, enabled=True, *, max_age_days=None):
 """.encode()
 
 
-def previous_view(data, *, max_age_days=None):
-    """Render the previous static layout in memory, without consulting private metadata."""
-    start = b'<p id="empty" hidden>No reports match these filters.</p>'
-    end = b"</main><script>\nconst search = document.querySelector('#search');"
+def previous_view(data, *, max_age_days=None, measure=None):
+    """Render an earlier public directory in memory without adding entries."""
+    if data.startswith(LIBRARY_V1_HEAD):
+        start = b'<div id="results">'
+        end = b'</div>\n    <nav id="pages"'
+    elif data.startswith(PREVIOUS_HEAD):
+        start = b'<p id="empty" hidden>No reports match these filters.</p>'
+        end = b"</main><script>\nconst search = document.querySelector('#search');"
+    else:
+        return None
     head, found, body = data.partition(start)
     groups, closed, _ = body.partition(end)
-    count = re.search(rb'<select id="project"><option value="">All projects \(([0-9]{1,5})\)</option>', head)
-    if (not head.startswith(PREVIOUS_HEAD) or not count
-            or not found or not closed or b"<!" in groups):
+    count = re.search(rb'<select id="project"(?: aria-label="Filter reports by project")?>'
+                      rb'<option value="">All projects \(([0-9]{1,5})\)</option>', head)
+    if not count or not found or not closed or b"<!" in groups:
         return None
     # The emitted sections are balanced XML with escaped text. Never copy the
     # old document's markup, scripts, or arbitrary destinations into the page.
@@ -310,6 +344,6 @@ def previous_view(data, *, max_age_days=None):
                 records.append(item)
     except (ElementTree.ParseError, KeyError, ValueError):
         return None
-    if len(records) != int(count[1]):
+    if len(records) != int(count[1]) or len({r["report_id"] for r in records}) != len(records):
         return None
-    return render(records, max_age_days=max_age_days)
+    return render(records, max_age_days=max_age_days, usage=measure(records) if measure else None)
