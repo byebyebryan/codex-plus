@@ -496,7 +496,7 @@ class Store:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_RECORD:
                 return None
-            heads = (catalog.PREVIOUS_HEAD, catalog.LIBRARY_V1_HEAD)
+            heads = catalog.PREVIOUS_HEADS
             if not stream.peek(max(map(len, heads))).startswith(heads):
                 return None
             data = stream.read(MAX_RECORD + 1)

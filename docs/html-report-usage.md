@@ -95,9 +95,16 @@ for one label.
   by UTC day, 18 at a time. Select a project beside a title or use the
   directory. Sort the directory by name, latest activity or report count.
   On a phone, use the project picker above the list.
+- In the **source preview**, **Latest** keeps that timeline. Each project
+  has a colored label that matches its directory marker. Colors can repeat.
+  **By project** shows up to three recent reports for each project, with
+  18 projects per page. Search narrows the list before grouping. The project
+  with the newest match comes first. Select its heading to see all matches.
+  **All projects** returns to the chosen overview. Bookmark `/reports/#view=projects`
+  to open the grouped view directly.
 - Press `/` to search by title or project. Search within a project by
-  selecting it first. Esc clears the search box. **Clear filters** returns
-  to all reports.
+  selecting it first. Esc clears the search box. **Clear filters** clears
+  both the search and the project selection.
 - Bookmark a view such as `/reports/#project=reading-list&search=export&page=2`.
   The project, search and page travel in the URL fragment. Back and reload
   restore the view. With JavaScript disabled, follow the directory links

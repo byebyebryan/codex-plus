@@ -32,7 +32,7 @@ class CatalogPage(HTMLParser):
         attrs = dict(attrs); self.tags.append(tag)
         if tag == 'script': self.scripts += 1
         if tag == 'section' and 'data-project' in attrs:
-            self.group = {'rows': [], 'view': None}
+            self.group = {'rows': [], 'view': None, 'tone': attrs.get('data-tone')}
             self.groups[attrs['data-project']] = self.group
         elif tag == 'select': self.select = attrs.get('id')
         elif tag == 'option' and self.select == 'project':
@@ -165,6 +165,19 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("fetch(", page)
         self.assertNotIn("innerHTML", page)
         self.assertNotIn("eligible for removal", page)
+
+    def test_project_accents_survive_publication_and_removal(self):
+        def row(i, project):
+            return {"project": project, "entrypoint": "index.html", "report_id": f"{i:064x}",
+                    "title": "Example", "created_at": f"2030-03-{i:02d}T00:00:00+00:00"}
+
+        records = [row(1, "Atlas"), row(2, "garden"), row(3, "日本語"), row(4, None)]
+        first = CatalogPage(catalog.render(records).decode()).groups
+        second = CatalogPage(catalog.render(records[1:] + [row(5, "garden"), row(6, "Books")]).decode()).groups
+        self.assertEqual(first["u:"]["tone"], "neutral")
+        self.assertGreater(len({first["p:" + r["project"]]["tone"] for r in records[:3]}), 1)
+        for key in first.keys() & second.keys():
+            self.assertEqual(first[key]["tone"], second[key]["tone"])
 
     def test_cache_message_and_verified_index_use_the_actual_policy(self):
         cache = Store(config.Config(self.root / "cache", self.options.base_url,

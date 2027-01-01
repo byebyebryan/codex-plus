@@ -11,6 +11,7 @@ import posixpath
 import re
 from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 from xml.etree import ElementTree
+from zlib import crc32
 
 from . import rotation
 
@@ -99,18 +100,21 @@ def _inventory(records):
     links = []
     sections = []
     for number, (project, reports) in enumerate(groups.items()):
+        # Keep a project's accent across publications, filtering and different
+        # stores. Labels remain authoritative when two projects share a color.
+        tone = crc32(project.encode()) % 16 if project is not None else "neutral"
         label = escape(project if project is not None else "Uncategorized (no project)")
         key = escape("p:" + project if project is not None else "u:")
         rows = "".join(_row(record, rank) for rank, record in reports)
         anchor = f"group-{number}"
         fragment = escape(project_fragment(project))
         sections.append(
-            f'<section class="project-group" data-project="{key}" id="{anchor}" '
+            f'<section class="project-group" data-project="{key}" data-tone="{tone}" id="{anchor}" '
             f'aria-labelledby="project-{number}"><h3 id="project-{number}">'
             f'<a id="{fragment[1:]}" href="{fragment}">{label}</a>'
             f'<span class="group-count">{_count(len(reports))}</span></h3><ul>{rows}</ul></section>')
         # Short local targets work in static viewers with scripting disabled.
-        links.append((project, f'<a class="project" data-key="{key}" href="#{anchor}">'
+        links.append((project, f'<a class="project" data-tone="{tone}" data-key="{key}" href="#{anchor}">'
                                f'<span>{label}</span><small>{len(reports)}</small></a>',
                       f'<option value="{key}">{label} ({len(reports)})</option>'))
 
@@ -126,6 +130,8 @@ _HEAD = """<!doctype html>
 <meta name="referrer" content="no-referrer">
 <link rel="icon" href="data:,">"""
 LIBRARY_V1_HEAD = (_HEAD + "<title>Report library</title>\n<style>").encode()
+LIBRARY_V2_HEAD = (_HEAD + '<title>Report library</title><meta name="report-library" content="2">\n<style>').encode()
+PREVIOUS_HEADS = (PREVIOUS_HEAD, LIBRARY_V1_HEAD, LIBRARY_V2_HEAD)
 
 
 def message(title, description, home=None):
@@ -251,23 +257,27 @@ def render(records, enabled=True, *, max_age_days=None, usage=None):
         age = _count(max_age_days, "day")
         policy = (f"<p>Reports become eligible for removal after {age}. "
                   "Temporary deadlines or storage limits can remove them sooner.</p>")
-    return f"""{_HEAD}<title>Report library</title><meta name="report-library" content="2">
+    return f"""{_HEAD}<title>Report library</title><meta name="report-library" content="3">
 <style>{STYLE}</style></head>
 <body id="top"><a class="skip" href="#feed">Skip to reports</a>
 <header class="mast">
-  <div><h1><a href="./">Report library</a></h1>
-    <p class="summary">{_count(len(records))} · {_count(projects, "project")}</p></div>
-  {_usage(len(records), usage)}
+  <h1><a href="./"><svg aria-hidden="true" viewBox="0 0 36 36" fill="currentColor">
+    <rect x="1" y="5" width="8" height="27" rx="2"/>
+    <rect x="12" y="2" width="8" height="30" rx="2" opacity=".7"/>
+    <rect x="22" y="7" width="8" height="25" rx="2" transform="rotate(-13 22 7)"/>
+    <path d="M3 12h4m7 13h4m8-12 4-1" stroke="var(--paper)" stroke-width="2"/>
+  </svg>Report library</a></h1>
   <div class="search enhanced" role="search">
     <input id="search" type="search" placeholder="Search by title or project"
       aria-label="Search by title or project" autocomplete="off" spellcheck="false">
     <kbd aria-hidden="true">/</kbd>
     <button id="clear-search" type="button" aria-label="Clear search" hidden>×</button>
   </div>
+  {_usage(len(records), usage)}
 </header>
 <main>
   <aside>
-    <div class="heading"><h2>Projects</h2>
+    <div class="heading"><h2>Projects <span>{projects}</span></h2>
       <select class="enhanced" id="sort" aria-label="Sort project directory">
         <option value="name">A–Z</option><option value="recent">Recent</option>
         <option value="size">Count</option>
@@ -277,14 +287,18 @@ def render(records, enabled=True, *, max_age_days=None, usage=None):
       <a class="project enhanced" data-key="" href="./"><span>All projects</span><small>{len(records)}</small></a>
       {directory}
     </nav>
-    <select id="project" aria-label="Filter reports by project">{options}</select>
+    <div class="picker"><select id="project" aria-label="Filter reports by project">{options}</select></div>
   </aside>
   <div id="feed" tabindex="-1">
     <div class="heading">
       <h2 id="scope" tabindex="-1">Reports by project</h2>
+      <nav id="views" class="enhanced" aria-label="Report view">
+        <a data-view="latest" href="./">Latest</a>
+        <a data-view="projects" href="#view=projects">By project</a>
+      </nav>
+      <p class="enhanced" id="count" role="status"></p>
       <button id="clear" type="button" hidden>Clear filters</button>
     </div>
-    <div class="meta enhanced"><p id="count" role="status"></p><span>Newest first · UTC</span></div>
     <p id="empty"{' hidden' if records else ''}>{empty}</p>
     <div id="results">{sections}</div>
     <nav id="pages" aria-label="Report pages" hidden></nav>
@@ -297,7 +311,7 @@ def render(records, enabled=True, *, max_age_days=None, usage=None):
 
 def previous_view(data, *, max_age_days=None, measure=None):
     """Render an earlier public directory in memory without adding entries."""
-    if data.startswith(LIBRARY_V1_HEAD):
+    if data.startswith((LIBRARY_V1_HEAD, LIBRARY_V2_HEAD)):
         start = b'<div id="results">'
         end = b'</div>\n    <nav id="pages"'
     elif data.startswith(PREVIOUS_HEAD):

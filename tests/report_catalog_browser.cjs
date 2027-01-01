@@ -25,17 +25,25 @@ records[3].update(project="x"*128, title="y"*256)
 print(render(records, max_age_days=14, usage=(7 * 1024**3, 10 * 1024**3, 1000)).decode())
 `], {cwd: path.resolve(__dirname, '..')});
 
+// Give each entry a separate label to exercise paging across project groups.
+const manyProjects = execFileSync('python3', ['-B', '-c', `
+from codex_plus.reports.catalog import render
+print(render([dict(project=f"Set {i}", report_id=f"{i:064x}", title=f"Example {i}",
+                   created_at="2030-03-02T12:45:00+00:00", entrypoint="index.html")
+              for i in range(20)]).decode())
+`], {cwd: path.resolve(__dirname, '..')});
+
 async function check(engine) {
   const browser = await engine.launch();
   try {
     const errors = [];
-    async function open(javaScriptEnabled) {
+    async function open(javaScriptEnabled, html = library) {
       const page = await browser.newPage({javaScriptEnabled, viewport: {width: 1200, height: 800}});
       page.on('pageerror', error => errors.push(error.message));
       page.setDefaultTimeout(5000);
       await page.route('**/*', route => {
         const url = route.request().url();
-        if (url === root) return route.fulfill({contentType: 'text/html; charset=utf-8', body: library});
+        if (url === root) return route.fulfill({contentType: 'text/html; charset=utf-8', body: html});
         if (url.startsWith(root)) return route.fulfill({contentType: 'text/html', body: '<h1>Report</h1>'});
         errors.push('Unexpected external request');
         return route.abort();
@@ -99,6 +107,54 @@ async function check(engine) {
     await page.selectOption('#sort', 'name');
     assert.equal(await page.locator('#projects a').nth(1).getAttribute('data-key'), 'p:atlas');
 
+    const garden = page.locator('#projects a[data-key="p:garden"]');
+    const tone = await garden.getAttribute('data-tone');
+    assert(tone && tone !== 'neutral');
+    assert.equal(await page.locator('.chip').first().getAttribute('data-tone'), tone);
+    const views = page.locator('#views');
+    await views.getByText('By project').click();
+    assert.equal(page.url(), root + '#view=projects');
+    assert.equal(await page.locator('#count').textContent(), '6 projects');
+    assert.equal(await page.locator('.grouped h3').count(), 6);
+    assert.equal(await page.locator('.grouped h3 .chip').first().getAttribute('data-tone'), tone);
+    assert.deepEqual((await hrefs()).slice(0, 6), [0, 2, 4, 1, 3, 5].map(i => expected[i]));
+    assert.equal(await page.locator('.grouped li').count(), 10);
+    assert.match(await page.locator('.entry time').first().innerText(), /2 May 2030 · 10:11 UTC/);
+    await query.fill('Result 4');
+    const filtered = root + '#view=projects&search=Result+4';
+    assert.equal(page.url(), filtered);
+    assert.equal(await page.locator('#count').textContent(), '2 projects');
+    await page.reload();
+    assert.equal(await page.locator('.grouped li').count(), 5);
+    await page.getByText('All 4 matches →').click();
+    assert.equal(page.url(), root + '#project=garden&view=projects&search=Result+4');
+    assert.equal(await items.count(), 4);
+    assert.equal(await page.locator('#scope').getAttribute('data-tone'), tone);
+    assert.equal(await page.locator('.entry time').first().innerText(), '10:11');
+    await page.goBack();
+    await page.waitForURL(filtered);
+    await views.getByText('Latest').click();
+    assert.equal(page.url(), root + '#search=Result+4');
+    assert.equal(await items.count(), 6);
+    await query.press('Escape');
+    await views.getByText('By project').click();
+    await page.locator('.grouped h3 a').first().click();
+    await page.locator('#clear').click();
+    assert.equal(page.url(), root + '#view=projects');
+    await checkUsage(page);
+
+    async function fits(tab) {
+      const overflows = await tab.evaluate(() => [...document.querySelectorAll(
+        'html, .heading, .mast, .usage, #feed, .entry, .chip, .title, h3, .project, #pages'
+      )].filter(el => el.clientWidth && el.scrollWidth > el.clientWidth + 1)
+        .map(el => [el.tagName, el.id, el.className, el.clientWidth, el.scrollWidth]));
+      assert.deepEqual(overflows, []);
+    }
+    for (const width of [320, 390, 752, 753, 929, 1025, 1440]) {
+      await page.setViewportSize({width, height: 820});
+      await fits(page);
+    }
+    await views.getByText('Latest').click();
     await page.setViewportSize({width: 360, height: 800});
     assert(await project.isVisible());
     await project.selectOption('u:');
@@ -115,7 +171,7 @@ async function check(engine) {
       await page.setViewportSize({width, height: 840});
       await checkUsage(page);
       assert.equal(await project.isVisible(), width <= 752);
-      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await fits(page);
     }
     await page.goto(root + '#project=absent');
     await page.locator('#empty').waitFor();
@@ -123,6 +179,21 @@ async function check(engine) {
     await page.locator('#clear').click();
     await page.locator('.chip').first().click();
     assert.equal(page.url(), root + '#project=garden');
+
+    const many = await open(true, manyProjects);
+    await many.locator('#views').getByText('By project').click();
+    assert.equal(await many.locator('#count').textContent(), '1–18 of 20 projects');
+    await many.getByRole('link', {name: 'Next →'}).click();
+    assert.equal(many.url(), root + '#view=projects&page=2');
+    await many.reload();
+    assert.deepEqual(await many.locator('.grouped h3 .chip').allTextContents(), ['Set 1', 'Set 0']);
+    await many.locator('#search').fill('no such report');
+    assert.equal(await many.locator('.entry').count(), 0);
+    assert(await many.locator('#empty').isVisible());
+    assert(!(await many.locator('#pages').isVisible()));
+    await many.locator('#clear-search').click();
+    assert.equal(many.url(), root + '#view=projects');
+    await many.close();
 
     const plain = await open(false);
     await checkUsage(plain);
@@ -134,6 +205,8 @@ async function check(engine) {
     assert.equal(await plain.locator('a:target').textContent(), 'North & South + 原型');
     await plain.goto(root + '#uncategorized=1');
     assert.equal(await plain.locator('a:target').textContent(), 'Uncategorized (no project)');
+    await plain.setViewportSize({width: 320, height: 800});
+    await fits(plain);
     assert.deepEqual(errors, []);
     console.log(engine.name(), 'catalog navigation passed');
   } finally {

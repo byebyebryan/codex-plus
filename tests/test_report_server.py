@@ -524,16 +524,22 @@ class ServerTests(unittest.TestCase):
         host = self.web()
         self.store.publish(self.root / "export", "Second report", project="Unlisted")
         index = self.store.root / "public/index.html"
-        previous = catalog.render([first]).replace(b'<meta name="report-library" content="2">', b"")
-        index.write_bytes(previous)
-        with patch.object(Store, "records", side_effect=AssertionError("read private inventory")), local_dns():
-            with self.opener.open(host + "/reports/", timeout=3) as response:
-                page = response.read().decode()
-            self.assertIn(f'{first["byte_count"]} B / 5 GiB', page)
-            self.assertIn('aria-valuetext="1 / 1,000"', page)
-            self.assertNotIn("Second report", page)
-            self.assertEqual(hosting.inspect_hosting(self.options)["state"], "verified")
-        self.assertEqual(index.read_bytes(), previous)
+        # Both previous layouts have the same public results structure. The
+        # second also includes meters, which must not override the listed set.
+        for version, head in ((1, catalog.LIBRARY_V1_HEAD), (2, catalog.LIBRARY_V2_HEAD)):
+            with self.subTest(version=version):
+                source = catalog.render([first], usage=(999, 1000, 42) if version == 2 else None)
+                previous = head + source.split(b"<style>", 1)[1]
+                index.write_bytes(previous)
+                with patch.object(Store, "records", side_effect=AssertionError("read private inventory")), local_dns():
+                    with self.opener.open(host + "/reports/", timeout=3) as response:
+                        page = response.read().decode()
+                    self.assertIn(f'{first["byte_count"]} B / 5 GiB', page)
+                    self.assertIn('aria-valuetext="1 / 1,000"', page)
+                    self.assertIn('data-view="projects"', page)
+                    self.assertNotIn("Second report", page)
+                    self.assertEqual(hosting.inspect_hosting(self.options)["state"], "verified")
+                self.assertEqual(index.read_bytes(), previous)
 
     def test_hosting_check_is_generic_http_without_tailscale_or_tmux(self):
         self.publish(); self.web()

@@ -1,5 +1,26 @@
 # HTML report implementation evidence
 
+## Project labels and grouped browsing
+
+The [source preview](html-report-usage.md#find-and-share-earlier-reports)
+keeps one static link per report. With JavaScript enabled the same rows
+move between a timeline, recent matches per project and the complete
+list for one project. Grouping follows the publisher's order, including
+ties closer than a millisecond. Project colors derive from the exact label.
+An unassigned report uses a neutral marker.
+
+The [browser fixture](../tests/report_catalog_browser.cjs) checks both
+views in Chromium and Firefox, including project pagination, filtered
+counts, switching views, opening a project and returning, long labels
+and per-element overflow at narrow widths. The static directory and
+all its links remain usable with scripting disabled.
+
+The [server tests](../tests/test_report_server.py) cover earlier
+directories with and without meters. The server reads only the listed
+entries, measures those reports and renders the new layout in memory.
+Serving the page leaves the previous index on disk. This preview has
+no effect on previously published packages.
+
 ## Short links and usage gauges
 
 The preview.41 [browser fixture](../tests/report_catalog_browser.cjs)
