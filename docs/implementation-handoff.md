@@ -1,11 +1,13 @@
 # Implementation handoff
 
-**Source preview · 2027-01-01 UTC.** The [report library](html-report-usage.md#find-and-share-earlier-reports)
+**Preview.42 · 2027-01-01 UTC.** The [report library](html-report-usage.md#find-and-share-earlier-reports)
 keeps **Latest** as the default. **By project** groups the newest matching
 reports and opens the full list for a project. The layout uses stable
 project colors and supports both earlier library layouts when older
 publishers remain connected. See the [browser and server checks](html-report-results.md#project-labels-and-grouped-browsing).
-This change is separate from the preview.41 deployment below.
+Starship [upgraded reporting and restarted its server](reliability-packaging-results.md#preview42-project-labels-and-grouped-browsing).
+The installed preview.41 package remains available for rollback. Monitoring
+stayed on preview.41 and workers on preview.38.
 
 **Preview.41 · 2027-01-01 UTC.** The [library](html-report-usage.md#find-and-share-earlier-reports)
 shows storage and report count against the store's limits. Opt-in caches

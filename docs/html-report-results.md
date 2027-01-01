@@ -2,7 +2,7 @@
 
 ## Project labels and grouped browsing
 
-The [source preview](html-report-usage.md#find-and-share-earlier-reports)
+The [preview.42 library](html-report-usage.md#find-and-share-earlier-reports)
 keeps one static link per report. With JavaScript enabled the same rows
 move between a timeline, recent matches per project and the complete
 list for one project. Grouping follows the publisher's order, including
@@ -18,8 +18,10 @@ all its links remain usable with scripting disabled.
 The [server tests](../tests/test_report_server.py) cover earlier
 directories with and without meters. The server reads only the listed
 entries, measures those reports and renders the new layout in memory.
-Serving the page leaves the previous index on disk. This preview has
-no effect on previously published packages.
+Serving the page leaves the previous index on disk. A restart or catalog
+rebuild refreshes that file. An isolated install used both the preview.41
+and preview.42 publishers and retained its original short link through
+rollback and reinstallation. See the [release and deployment checks](reliability-packaging-results.md#preview42-project-labels-and-grouped-browsing).
 
 ## Short links and usage gauges
 

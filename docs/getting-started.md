@@ -98,13 +98,14 @@ the components fit together.
 
 ## Released and source features
 
-**v0.1.0-preview.41** supplies the released workflows shown in these guides.
+**v0.1.0-preview.42** supplies the released workflows shown in these guides.
 The three archives share a version and source commit. You can upgrade the
 components separately. Existing MCP connections pick up the selected archive
 on reconnect. [Release verification](runtime-distribution.md#one-codex-plus-release).
 
 | Available in | What to expect |
 | --- | --- |
+| Added in preview.42 | In the [report library](html-report-usage.md#find-and-share-earlier-reports), follow colored project labels in **Latest** or switch to **By project** for each project's newest matches. Upgrade reporting and restart the built-in server once. |
 | Added in preview.41 | Share [verified short links](html-report-usage.md#short-report-links) and check storage and report count in the [library](html-report-usage.md#find-and-share-earlier-reports). Restart the built-in report server once on upgrade. The [delivery audit](routing-diagnostics.md#retrospective-report-delivery-audit) recognizes both addresses. |
 | Added in preview.40 | [Preview cache removals](html-report-usage.md#preview-a-running-cache) and [save an offline copy](html-report-usage.md#save-a-portable-copy) with the reporting CLI. The [delivery audit](routing-diagnostics.md#retrospective-report-delivery-audit) in monitoring now skips explicit async updates. |
 | Added in preview.39 | Browse [recent reports and project views](html-report-usage.md#find-and-share-earlier-reports), bookmark filtered pages and link back from a new report before publication. |

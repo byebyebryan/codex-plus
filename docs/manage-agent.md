@@ -309,14 +309,16 @@ tmux hosting and external servers. If requested, install the two
 `skills/html-report` files from the verified reporting release using the same
 provenance checks as worker skills. It is separate from the seven worker skills.
 
-For an existing [report library](https://dev.byebyebryan.com/codex-plus/reports/#short-report-links),
-preview.41 adds short links. Preserve the store's private `short-links/` directory
+The [report library](https://dev.byebyebryan.com/codex-plus/reports/#find-and-share-earlier-reports)
+gained short links in preview.41 and grouped browsing in preview.42.
+Preserve the store's private `short-links/` directory
 with its backups. When publishers on different versions share an active cache,
 set [all three limits](https://dev.byebyebryan.com/codex-plus/reports/#rotate-an-opted-in-report-cache)
 explicitly to keep the intended retention policy. If the upgrade includes
 the running built-in host, restart the owned report server once and check
 an existing report with `codex-plus-report --json get FULL_REPORT_ID --check-delivery`.
-Confirm the full URL and the returned `delivery.verified_short_url`. Older servers
+Confirm the full URL and the returned `delivery.verified_short_url`. Check
+**Latest** and **By project** on the library page. Older servers
 and external static hosts can continue serving the full URLs.
 
 ## Verify and finish

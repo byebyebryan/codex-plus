@@ -1,5 +1,38 @@
 # Everyday reliability and native packaging results
 
+## Preview.42 project labels and grouped browsing
+
+[Release v0.1.0-preview.42](https://github.com/byebyebryan/codex-plus/releases/tag/v0.1.0-preview.42)
+ships from [`dffbd4a`](https://github.com/byebyebryan/codex-plus/commit/dffbd4a8deb05a945a76b27bea9a07f59b7d39c9).
+Python 3.11 and 3.14 each passed 768 tests and built the same five files.
+Draft and public downloads matched both builds and GitHub's digests.
+[Validation](https://github.com/byebyebryan/codex-plus/actions/runs/53121802736)
+and [Pages](https://github.com/byebyebryan/codex-plus/actions/runs/53121802718)
+passed on the tagged commit.
+
+An isolated install upgraded reporting from preview.41, rolled back and
+selected preview.42 again. The [library checks](html-report-results.md#project-labels-and-grouped-browsing)
+covered older publishers and both earlier index layouts. The original
+snapshot and its short address survived each switch.
+
+On 2027-01-01 UTC, Starship staged the [reporting package](runtime-distribution.md#current-managed-state)
+through chezmoi. All 27 files matched the archive in content and mode
+before the switch. The owned report server restarted on preview.42 with
+view tracking enabled. Every existing snapshot retained its URL and file
+digests. HTTP checks verified each start page and a distinct short link
+for every report. A second host fetched the library and matched the bytes
+of a nested start page through both addresses.
+
+Chromium and Firefox each walked the entire timeline and checked the
+newest matches in every project against the store. Both browsers verified
+search, back navigation, the mobile picker and all links with scripting
+disabled. Layouts matched the reviewed design across four viewport sizes.
+
+Fresh MCP connections exposed four reporting tools on preview.42 and
+17 monitoring tools on preview.41. Workers stayed on preview.38. The
+native Codex owners kept running. Starship retained preview.41 reporting
+for rollback. Other hosts kept their existing installations.
+
 ## Preview.41 short report links and library usage
 
 [Release v0.1.0-preview.41](https://github.com/byebyebryan/codex-plus/releases/tag/v0.1.0-preview.41)

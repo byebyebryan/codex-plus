@@ -17,15 +17,14 @@ production use and everyday interaction still need field evidence.
 
 ## One Codex Plus release
 
-[v0.1.0-preview.41](https://github.com/byebyebryan/codex-plus/releases/tag/v0.1.0-preview.41)
-adds [short report links](html-report-usage.md#short-report-links) and
-[library usage gauges](html-report-usage.md#find-and-share-earlier-reports).
+[v0.1.0-preview.42](https://github.com/byebyebryan/codex-plus/releases/tag/v0.1.0-preview.42)
+adds [project labels and grouped browsing](html-report-usage.md#find-and-share-earlier-reports).
 Upgrade reporting and [restart the owned server](html-report-usage.md#manage-the-built-in-server)
-once to register existing reports. Save the private `short-links/` directory
+once to refresh the library. Save the private `short-links/` directory
 with your store backups. When old and new publishers share a cache, set
 [all three limits](html-report-usage.md#rotate-an-opted-in-report-cache)
-explicitly. Upgrade monitoring for the [delivery audit](routing-diagnostics.md#retrospective-report-delivery-audit).
-Workers can stay on their existing release. See the [verification results](reliability-packaging-results.md#preview41-short-report-links-and-library-usage).
+explicitly. Workers and monitoring can stay on their existing releases.
+See the [verification results](reliability-packaging-results.md#preview42-project-labels-and-grouped-browsing).
 
 Workers, monitoring and reporting share one version, source commit, tag and
 release. You can install each archive separately. Each component keeps its
@@ -35,9 +34,9 @@ The single release contains three archives, `release.json` and `SHA256SUMS`:
 
 | Component | Archive |
 | --- | --- |
-| Workers | `codex-plus-workers-0.1.0-preview.41.tar.gz` |
-| Monitoring | `codex-plus-runtime-0.1.0-preview.41.tar.gz` |
-| Reporting | `codex-plus-report-0.1.0-preview.41.tar.gz` |
+| Workers | `codex-plus-workers-0.1.0-preview.42.tar.gz` |
+| Monitoring | `codex-plus-runtime-0.1.0-preview.42.tar.gz` |
+| Reporting | `codex-plus-report-0.1.0-preview.42.tar.gz` |
 
 `codex_plus/__init__.py` owns the source and built-artifact version. Both MCP
 adapters, report plugin manifests and all component manifests use it. The worker archive retains
@@ -86,17 +85,19 @@ long-operation acceptance remain separate from local fixture results.
 ## Current managed state
 
 Managed source selects workers **preview.38** from `a8a9803`.
-Starship selects monitoring and reporting **preview.41** from `1db1af8`.
-The monitoring pin is shared. Only Starship applied the change. Snap and
-Carbon retain their preview.30 reporting selection.
+Starship monitoring uses **preview.41** from `1db1af8`.
+Starship reporting uses **preview.42** from `dffbd4a`.
+The monitoring pin is shared. Only Starship upgraded reporting.
+Snap and Carbon retain their preview.30 reporting selection.
 
 On 2027-01-01 UTC, Starship verified all three installed manifests. The
-doctor reports `mixed` because workers stayed on their earlier release.
-Fresh MCP connections reported preview.41 with 17 monitoring tools and four
-report tools. Existing clients pick up the selected version on reconnect.
-The report server restarted on preview.41 with cache tracking enabled.
+doctor reports `mixed` because the components use different versions.
+Fresh MCP connections exposed 17 monitoring tools and four report tools.
+Existing clients pick up the selected version on reconnect.
+The report server restarted on preview.42 with cache tracking enabled.
 
-See the [monitoring and reporting receipt](reliability-packaging-results.md#preview41-short-report-links-and-library-usage),
+See the [reporting receipt](reliability-packaging-results.md#preview42-project-labels-and-grouped-browsing),
+the [monitoring receipt](reliability-packaging-results.md#preview41-short-report-links-and-library-usage),
 the [worker receipt](reliability-packaging-results.md#preview38-persistent-mode-and-watch-completion)
 and the [worker model guide](workers.md#model-versions). Managed apply uses the
 reviewed selections. A separately requested refresh can resolve newer

@@ -32,14 +32,17 @@ components you need in the [setup guide](docs/getting-started.md).
 
 ## Current status
 
-**v0.1.0-preview.41** includes [short report links](docs/html-report-usage.md#short-report-links)
-that fit more easily on one terminal line. The verified link opens the
-report's start page, even deep inside an export. Existing full links keep
-working. [Release and verification](docs/reliability-packaging-results.md#preview41-short-report-links-and-library-usage).
+**v0.1.0-preview.42** includes two ways to browse the
+[report library](docs/html-report-usage.md#find-and-share-earlier-reports).
+**Latest** shows a timeline with colored project labels. **By project**
+shows the three newest matches in each project. Select a heading to see
+all its reports. [Verified short links](docs/html-report-usage.md#short-report-links)
+still open the exact start page, even deep inside an export.
+[Release and verification](docs/reliability-packaging-results.md#preview42-project-labels-and-grouped-browsing).
 
-The [report library](docs/html-report-usage.md#find-and-share-earlier-reports)
-shows storage and report count against the configured limits. Opt-in caches
-default to 100 days, 10 GiB and 1,000 reports. [Preview removals](docs/html-report-usage.md#preview-a-running-cache)
+The library shows storage and report count against the configured limits.
+Opt-in caches default to 100 days, 10 GiB and 1,000 reports.
+[Preview removals](docs/html-report-usage.md#preview-a-running-cache)
 and [save an offline copy](docs/html-report-usage.md#save-a-portable-copy)
 of reports you want to keep together.
 
@@ -162,8 +165,9 @@ See [multiple environments](docs/environments.md) for portable defaults and the
 existing explicit Snap paths.
 
 Managed configuration selects **v0.1.0-preview.38** for workers.
-Starship selects **v0.1.0-preview.41** for monitoring and reporting.
-The [deployment receipt](docs/reliability-packaging-results.md#preview41-short-report-links-and-library-usage)
+Starship monitoring uses **v0.1.0-preview.41**.
+Starship reporting uses **v0.1.0-preview.42**.
+The [deployment receipt](docs/reliability-packaging-results.md#preview42-project-labels-and-grouped-browsing)
 records the package checks, fresh MCP connections and report server restart.
 See the [managed selections](docs/runtime-distribution.md#current-managed-state)
 for the scope of this rollout.

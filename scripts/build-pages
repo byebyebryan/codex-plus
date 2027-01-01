@@ -187,10 +187,13 @@ CURRENT_RELEASE_CLAIMS = {
             r"workers(?: and monitoring|, monitoring and reporting)? \*\*([^*]+)\*\*",
         ),
     },
-    "Starship": {
-        "README.md": (r"Starship selects \*\*v([^*]+)\*\* for monitoring and reporting",),
-        "docs/architecture.md": (r"Starship selects (preview\.\d+) for monitoring and reporting",),
-        "docs/runtime-distribution.md": (r"Starship selects monitoring and reporting \*\*([^*]+)\*\*",),
+    **{
+        f"Starship {component}": {
+            "README.md": (rf"Starship {component} uses \*\*v([^*]+)\*\*",),
+            "docs/architecture.md": (rf"Starship {component} uses (preview\.\d+)",),
+            "docs/runtime-distribution.md": (rf"Starship {component} uses \*\*([^*]+)\*\*",),
+        }
+        for component in ("monitoring", "reporting")
     },
 }
 STYLE = """

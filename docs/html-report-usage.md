@@ -91,13 +91,12 @@ for one label.
   number of published snapshots against this store's configured limits.
   The gauges stay constant while you search or filter. Run `doctor` to
   check reservations, pending cleanup and metadata capacity separately.
-- **Latest reports** shows the newest publications across projects, grouped
-  by UTC day, 18 at a time. Select a project beside a title or use the
-  directory. Sort the directory by name, latest activity or report count.
-  On a phone, use the project picker above the list.
-- In the **source preview**, **Latest** keeps that timeline. Each project
-  has a colored label that matches its directory marker. Colors can repeat.
-  **By project** shows up to three recent reports for each project, with
+- **Latest** shows the newest publications across projects, grouped by
+  UTC day, 18 at a time. Select the project label beside a title to see
+  its reports. Each label matches its directory marker. Colors can repeat.
+  Sort the directory by name, latest activity or report count. On a phone,
+  use the project picker above the list.
+- **By project** shows up to three recent reports for each project, with
   18 projects per page. Search narrows the list before grouping. The project
   with the newest match comes first. Select its heading to see all matches.
   **All projects** returns to the chosen overview. Bookmark `/reports/#view=projects`
@@ -106,7 +105,7 @@ for one label.
   selecting it first. Esc clears the search box. **Clear filters** clears
   both the search and the project selection.
 - Bookmark a view such as `/reports/#project=reading-list&search=export&page=2`.
-  The project, search and page travel in the URL fragment. Back and reload
+  The view, project, search and page travel in the URL fragment. Back and reload
   restore the view. With JavaScript disabled, follow the directory links
   to the full list of reports grouped by project.
 
@@ -249,7 +248,7 @@ Cache rotation is opt-in. A store with rotation disabled keeps its 5 GiB
 default and has no automatic age limit. An existing store needs explicit
 activation before it can rotate.
 
-With rotation enabled, preview.41 uses these limits for settings
+With rotation enabled, preview.42 uses these limits for settings
 you omit. An earlier explicit deadline still applies. When a new publication
 would exceed either capacity limit, the publisher can evict the least
 recently used reports before they reach the age limit.
@@ -292,6 +291,12 @@ publishes may evict reports under the same rules. Read the preview again if the
 digest changed. The four report MCP tools stay the same; when the
 selected config enables cache rotation, `report_publish` is marked destructive.
 MCP has no cache lifecycle tools.
+
+**Rolling back from preview.42 to preview.41** keeps the same skill,
+snapshots, short links, usage gauges and active cache. Select the verified
+previous package and restart the owned server to restore the earlier
+timeline. Project and search links still work. The earlier library ignores
+`view=projects`.
 
 **Rolling back from preview.41 to preview.40** preserves snapshots and the
 active cache. Set all three limits explicitly before changing versions.
@@ -438,13 +443,14 @@ With the catalog enabled, the built-in server redirects its bare host
 address to the configured prefix. A missing snapshot returns HTTP 404 with
 a link back to the library. External hosts keep their own root and error pages.
 
-An older publisher can still write the previous index layout. The new built-in
-server can display that layout using only its public entries. In this case,
-`doctor --check-hosting` can report verified delivery with
+An older publisher can still write an earlier index. The preview.42 built-in
+server recognizes the previous layouts with and without usage gauges.
+It displays the current library using the reports listed in that index.
+Here `doctor --check-hosting` can report verified delivery with
 `catalog_source=previous_layout` while the on-disk catalog is stale. Run
 `codex-plus-report catalog-rebuild` with the current version to update the
-static file. A successful catalog update on the next current publication
-also refreshes the index.
+static file and register any missing short links. The next successful
+catalog update from a current publisher also refreshes the index.
 
 ### Manage the built-in server
 
