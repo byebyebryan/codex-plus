@@ -195,7 +195,8 @@ class PackageTests(unittest.TestCase):
                 (36, package.PREVIEW_THIRTYSIX_FILES, True),
                 (37, package.PREVIEW_THIRTYSIX_FILES, True),
                 (38, package.PREVIEW_THIRTYSIX_FILES, True),
-                (39, package.PREVIEW_THIRTYSIX_FILES, True)):
+                (39, package.PREVIEW_THIRTYSIX_FILES, True),
+                (40, package.PREVIEW_THIRTYSIX_FILES, True)):
             with self.subTest(version=number):
                 version = '0.1.0-preview.' + str(number)
                 revision = ('e' if number == 21 else 'f') * 40
